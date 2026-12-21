@@ -126,12 +126,7 @@ public class DisplaySupport
     }
 
     /**
-     * Get the monitor information.
-     *
-     * <p>
-     * It returns the monitor information of a connected monitor.
-     *
-     * @return the monitor information
+     * The monitor information of a connected monitor.
      */
     public static class DisplayInfo
     {
@@ -516,7 +511,7 @@ public class DisplaySupport
     /**
      * set the TabPane where the tab was dragged from.
      *
-     * @oaram sourceTabPane The TabPane where the tab was dragged from.
+     * @param sourceTabPane The TabPane where the tab was dragged from.
      */
     public void setSourceTabPane(TabletPane sourceTabPane)
     {

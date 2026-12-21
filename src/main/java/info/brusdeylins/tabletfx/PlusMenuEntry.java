@@ -14,7 +14,6 @@ public class PlusMenuEntry
     /**
      * Constructor for the PlusMenuEntry.
      *
-     * @param icon    the icon for the menu entry, can ba any Graphic (e.g., FontIcon)
      * @param title   the title of the menu entry, which is displayed in the menu
      * @param appType the type of application this entry represents for the application factory
      */

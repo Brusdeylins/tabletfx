@@ -1,3 +1,7 @@
+import com.vanniktech.maven.publish.JavaLibrary
+import com.vanniktech.maven.publish.JavadocJar
+import com.vanniktech.maven.publish.SourcesJar
+
 /*
  * TabletFX: the window, tab and display-setup framework in whose tabs one application each (a Tablet) runs with its
  * own configuration.
@@ -6,8 +10,8 @@
 plugins {
     id 'java-library'
     id 'java-test-fixtures'
-    id 'org.openjfx.javafxplugin' version '0.1.0'
     id 'com.diffplug.spotless' version '7.2.1'
+    id 'com.vanniktech.maven.publish' version '0.37.0'
 }
 
 version = '0.1.0'
@@ -21,16 +25,24 @@ java.toolchain {
     languageVersion = JavaLanguageVersion.of(24)
 }
 
-javafx {
-    version = "24.0.1"
-    modules = [ 'javafx.controls', 'javafx.fxml' ]
-}
+// The application brings its own JavaFX, so the published POM names none, least of all one for a single platform
+def javafxVersion = '24.0.1'
+def os = System.getProperty('os.name').toLowerCase()
+def aarch64 = System.getProperty('os.arch') == 'aarch64'
+def javafxPlatform = (os.contains('mac') ? 'mac' : os.contains('win') ? 'win' : 'linux') + (aarch64 ? '-aarch64' : '')
 
 dependencies {
     // The plus tab's icon (MaterialDesignP.PLUS_CIRCLE_OUTLINE)
     implementation 'org.kordamp.ikonli:ikonli-javafx:12.4.0'
     implementation 'org.kordamp.ikonli:ikonli-materialdesign2-pack:12.4.0'
     implementation 'org.apache.logging.log4j:log4j-api:2.24.3'
+
+    [ 'javafx-base', 'javafx-graphics', 'javafx-controls', 'javafx-fxml' ].each { String module ->
+        def coordinate = "org.openjfx:${module}:${javafxVersion}:${javafxPlatform}"
+        compileOnly coordinate
+        testFixturesCompileOnly coordinate
+        testImplementation coordinate
+    }
 
     testImplementation 'org.junit.jupiter:junit-jupiter-api:6.0.3'
     testImplementation 'org.junit.jupiter:junit-jupiter-engine:6.0.3'
@@ -97,4 +109,40 @@ tasks.register('archTest', Test) {
 
 tasks.named('check') {
     dependsOn 'archTest'
+}
+
+// Maven Central: signed, with sources and javadoc; credentials and key come from ORG_GRADLE_PROJECT_* variables.
+// Without a key (a local publishToMavenLocal) nothing is signed, and Central refuses such an upload anyway.
+mavenPublishing {
+    configure(new JavaLibrary(new JavadocJar.Javadoc(), new SourcesJar.Sources()))
+    publishToMavenCentral()
+    if (providers.gradleProperty('signingInMemoryKey').present)
+        signAllPublications()
+    coordinates(project.group.toString(), 'tabletfx', project.version.toString())
+
+    pom {
+        name = 'TabletFX'
+        description = 'Multi-window tab framework for JavaFX applications'
+        inceptionYear = '2023'
+        url = 'https://github.com/Brusdeylins/tabletfx'
+        licenses {
+            license {
+                name = 'The Apache License, Version 2.0'
+                url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
+                distribution = 'repo'
+            }
+        }
+        developers {
+            developer {
+                id = 'Brusdeylins'
+                name = 'Matthias Brusdeylins'
+                url = 'https://github.com/Brusdeylins'
+            }
+        }
+        scm {
+            url = 'https://github.com/Brusdeylins/tabletfx'
+            connection = 'scm:git:https://github.com/Brusdeylins/tabletfx.git'
+            developerConnection = 'scm:git:ssh://git@github.com/Brusdeylins/tabletfx.git'
+        }
+    }
 }

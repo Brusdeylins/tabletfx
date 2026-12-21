@@ -139,7 +139,7 @@ public interface ConfigStore
      * Set a Int property
      *
      * @param section the section of the property
-     * @param keyd    the key of the property
+     * @param key     the key of the property
      * @param value   the value of the property
      */
     void setIntProperty(String section, String key, int value);
