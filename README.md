@@ -1,5 +1,7 @@
 # TabletFX
 
+[![Maven Central](https://img.shields.io/maven-central/v/info.brusdeylins/tabletfx)](https://central.sonatype.com/artifact/info.brusdeylins/tabletfx)
+
 **Your JavaFX application, on every screen you own, and exactly where you left it.**
 
 TabletFX is a window, tab and display-setup framework for JavaFX desktop applications. Each tab hosts a
@@ -9,9 +11,9 @@ nothing to do with tablet devices; it is made for desktops with keyboard, mouse 
 windows, layouts that adapt to the monitors currently connected, and configuration that survives restarts,
 crashes and docking stations.
 
-![iTWS built on TabletFX: every tab is a Tablet, the ⊕ tab opens new ones](docs/img/itws-tabs.png)
+![A trading workstation built on TabletFX: every tab is a Tablet, the ⊕ tab opens new ones](docs/img/tabs.png)
 
-TabletFX was extracted from iTWS, a JavaFX trading workstation that runs charts, order books and portfolios
+TabletFX was extracted from a JavaFX trading workstation that runs charts, order books and portfolios
 across a laptop panel, a 49" ultrawide and further monitors for days without a restart.
 
 ## Why TabletFX
@@ -37,7 +39,7 @@ adds it in one dependency.
 
 ### Tabs that become windows
 
-![Two iTWS windows, each with its own tabs: charts in the main window, the script editor and help in a second one](docs/img/itws-two-windows.png)
+![Two windows, each with its own tabs: charts in the main window, the script editor and help in a second one](docs/img/two-windows.png)
 
 -   **Drag and drop everywhere.** Reorder tabs, drag a tab out of the window to open it in a new window, and
     drag it back or into any other window of the application.
@@ -45,7 +47,7 @@ adds it in one dependency.
     where they need them. Register a type with an availability, and the menu greys it out while the resources it
     needs are used up.
 
-![The plus tab's menu in iTWS: one entry per tablet type, a greyed-out one is not available right now](docs/img/itws-plus-menu.png)
+![The plus tab's menu: one entry per tablet type, a greyed-out one is not available right now](docs/img/plus-menu.png)
 
 -   **Overflow menu.** When there are more tabs than fit, a menu lists all of them.
 -   **Tidy windows.** A secondary window closes by itself when its last tab leaves.
@@ -77,7 +79,7 @@ adds it in one dependency.
     layout.apply();
     ```
 
-![An iTWS chart tablet with two side bars: contract search on the left, order book on the right](docs/img/itws-sidebars.png)
+![A chart tablet with two side bars: contract search on the left, order book on the right](docs/img/sidebars.png)
 
 -   **Crash-safe storage.** The default `FileConfigStore` writes atomically through a temporary file. Saves can
     be batched, and a save still pending at JVM exit is written by a shutdown hook. A file that cannot be read
@@ -159,7 +161,23 @@ On the first show, the `TabletPane` restores the saved windows and tabs for the 
 -   Ikonli (`ikonli-javafx`, `ikonli-materialdesign2-pack`) for the plus tab icon
 -   Log4j API 2
 
-TabletFX is not yet published to Maven Central. Until then, build it from source with Gradle.
+TabletFX is on [Maven Central](https://central.sonatype.com/artifact/info.brusdeylins/tabletfx). JavaFX is not a
+dependency of the published artifact: the application brings its own JavaFX for its platform.
+
+```groovy
+dependencies {
+    implementation 'info.brusdeylins:tabletfx:0.1.0'
+    testImplementation testFixtures('info.brusdeylins:tabletfx:0.1.0')   // optional: test helpers
+}
+```
+
+```xml
+<dependency>
+    <groupId>info.brusdeylins</groupId>
+    <artifactId>tabletfx</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
 
 ## License
 
