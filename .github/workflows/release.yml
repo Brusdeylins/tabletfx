@@ -1,9 +1,11 @@
-# A tag v* uploads the signed artifacts to the Central Portal; the release itself is confirmed there by hand
+# A tag v* uploads the signed artifacts to the Central Portal; the release itself is confirmed there by hand.
+# Started by hand, it only signs into the local Maven repository: a check of the key and its passphrase.
 name: Release
 
 on:
   push:
     tags: [ 'v*' ]
+  workflow_dispatch:
 
 jobs:
   release:
@@ -16,7 +18,13 @@ jobs:
           java-version: 24
       - uses: gradle/actions/setup-gradle@v6
       - run: xvfb-run --auto-servernum ./gradlew --no-daemon spotlessCheck archTest build
-      - run: ./gradlew --no-daemon publishToMavenCentral
+      - run: ./gradlew --no-daemon publishToMavenLocal
+        env:
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+      - run: ls build/libs ~/.m2/repository/info/brusdeylins/tabletfx/*/ | grep -c '\.asc$'
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: ./gradlew --no-daemon publishToMavenCentral
         env:
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
