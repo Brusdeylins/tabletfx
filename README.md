@@ -1,0 +1,167 @@
+# TabletFX
+
+**Your JavaFX application, on every screen you own, and exactly where you left it.**
+
+TabletFX is a window, tab and display-setup framework for JavaFX desktop applications. Each tab hosts a
+self-contained mini application, a *Tablet*, with its own lifecycle and its own configuration. The name is
+*tab* + *applet*, in the line of applet and servlet: a small application that lives in a tab. TabletFX has
+nothing to do with tablet devices; it is made for desktops with keyboard, mouse and monitors. TabletFX handles the parts that usually take months to get right: tabs that become
+windows, layouts that adapt to the monitors currently connected, and configuration that survives restarts,
+crashes and docking stations.
+
+![iTWS built on TabletFX: every tab is a Tablet, the ⊕ tab opens new ones](docs/img/itws-tabs.png)
+
+TabletFX was extracted from iTWS, a JavaFX trading workstation that runs charts, order books and portfolios
+across a laptop panel, a 49" ultrawide and further monitors for days without a restart.
+
+## Why TabletFX
+
+Professional desktop users do not work in one window. Traders, analysts, engineers and operators spread their
+work over several monitors, rearrange it during the day, and expect to find it the same way the next morning.
+They also unplug the laptop and work on the train. A stock JavaFX `TabPane` supports none of this. TabletFX
+adds it in one dependency.
+
+### Multi-monitor support
+
+-   **One layout per monitor setup.** TabletFX identifies each monitor arrangement by the position and
+    resolution of every connected screen. The laptop alone, the laptop docked to an ultrawide, and the
+    three-monitor desk each keep their own layout.
+-   **Live switching.** When you plug in or unplug a monitor, the running application rearranges itself.
+    Windows of the new setup reopen in their saved places. Tablets that have no place in the new setup move to
+    the main window, so nothing is lost off-screen.
+-   **Safe during the OS reshuffle.** While the operating system moves windows around after a monitor change,
+    TabletFX freezes persistence. The reshuffle cannot overwrite the layout you arranged.
+-   **Correct window placement.** Normal bounds are stored apart from the maximized and fullscreen state, so
+    leaving fullscreen brings back the size you chose. The macOS "zoomed but resized" quirk (JDK-8089765) is
+    handled. Fullscreen and maximized windows survive a restart, also when you quit with Cmd+Q.
+
+### Tabs that become windows
+
+![Two iTWS windows, each with its own tabs: charts in the main window, the script editor and help in a second one](docs/img/itws-two-windows.png)
+
+-   **Drag and drop everywhere.** Reorder tabs, drag a tab out of the window to open it in a new window, and
+    drag it back or into any other window of the application.
+-   **Plus tab.** A `+` tab opens a menu of the application types you register, so users open new tablets
+    where they need them. Register a type with an availability, and the menu greys it out while the resources it
+    needs are used up.
+
+![The plus tab's menu in iTWS: one entry per tablet type, a greyed-out one is not available right now](docs/img/itws-plus-menu.png)
+
+-   **Overflow menu.** When there are more tabs than fit, a menu lists all of them.
+-   **Tidy windows.** A secondary window closes by itself when its last tab leaves.
+
+### Configuration support
+
+-   **Three scopes for each tablet.** `INSTANCE` stores values for this one tab. `DISPLAY` stores values for
+    this tab in this window on this monitor setup, for example the width of a side bar. `CLASS` stores values
+    shared by all tablets of one type.
+-   **Configuration follows the tab.** Moving a tab to another window takes its configuration along. Closing a
+    tab removes it.
+-   **Any setting can depend on the monitor setup.** A value stored in the `DISPLAY` scope exists once per
+    monitor setup, for example a zoom level, a font size or column widths. When the setup changes,
+    `onDisplayChange` tells the tablet to apply the values of the new setup.
+-   **Ready-made helpers for split panes.** `SplitLayout` keeps the layout of a `SplitPane` in the `DISPLAY`
+    scope: the divider positions, or the pixel size of a side bar within its minimum and maximum, while the other
+    area keeps its own minimum. The arrangement either stays fixed, for example a side bar always on the right, or
+    follows the shape of the window: side by side in a wide window, stacked in a tall or narrow one. Sizes are kept
+    per arrangement, so switching back restores the earlier size, and a new tab starts with the last size of its
+    tablet type. Each instance has its own key, so a tablet can keep as many split panes as it has. A drag is
+    written once after a quiet period, not once per mouse move.
+
+    ```java
+    layout = SplitLayout.forDisplay(this, "help.sidebar", split)
+            .side(tree, SplitLayout.Side.START, 200, 450, 300)   // min, max, default in px
+            .stackBelowAspect(1.2)                               // stacked below width/height 1.2
+            .install();
+    // in onDisplayChange():
+    layout.apply();
+    ```
+
+![An iTWS chart tablet with two side bars: contract search on the left, order book on the right](docs/img/itws-sidebars.png)
+
+-   **Crash-safe storage.** The default `FileConfigStore` writes atomically through a temporary file. Saves can
+    be batched, and a save still pending at JVM exit is written by a shutdown hook. A file that cannot be read
+    is copied aside, never overwritten.
+-   **Pluggable storage.** Implement `ConfigStore` to keep the configuration in a database, on a server or in
+    memory for tests.
+
+### Lifecycle hooks
+
+-   **`onInit` and `onDeinit`** wrap the life of each tablet.
+-   **`onDisplayChange`** tells a tablet that the monitor setup changed, so it can apply its layout for the new
+    setup.
+-   **`onTabShownChanged`** reports when a tab is hidden or its window is minimized, so heavy views such as
+    canvases can release their GPU memory and rebuild on return.
+-   **Fault isolation.** If a tablet fails to build its UI, its tab shows an error message. The window and all
+    other tablets keep working.
+-   **Fast startup.** The saved layout is restored after the main window is shown, not before it.
+
+## Quick start
+
+A tablet extends `AbstractTablet`:
+
+```java
+public class HelloTablet extends AbstractTablet
+{
+    @Override
+    public void createUI(Tab tab)
+    {
+        int opened = getIntProperty(Scope.CLASS, "opened", 0) + 1;
+        setIntProperty(Scope.CLASS, "opened", opened);
+        tab.setContent(new Label("Hello tablet #" + opened));
+    }
+
+    @Override
+    public void onInit()
+    {
+    }
+
+    @Override
+    public void onDeinit(boolean appGettingDestroyed)
+    {
+    }
+
+    @Override
+    public void onDisplayChange()
+    {
+    }
+}
+```
+
+A `TabletRegistry` creates tablets by type: register each type with its constructor and its icon. The host
+builds the `TabletPane` from a `TabletEnvironment`:
+
+```java
+TabletRegistry registry = new TabletRegistry();
+registry.register("hello", HelloTablet::new, () -> null); // type, constructor, icon (null for none)
+
+ConfigStore store = new FileConfigStore(Path.of(System.getProperty("user.home"), ".myapp"), StartupObserver.NONE);
+TabletPane tabs = new TabletPane(new TabletEnvironment(
+        "My App",                                   // window title
+        null,                                       // drag shadow color, null for light blue
+        store,                                      // where windows, setups and tablet configuration live
+        registry,
+        List.of(new PlusMenuEntry("Hello", "hello")),
+        null,                                       // startup observer, null for none
+        null,                                       // scene fill of secondary windows, null to inherit
+        null));                                     // language of the framework texts, null for English
+
+stage.setScene(new Scene(tabs, 1200, 800));
+stage.show();
+```
+
+On the first show, the `TabletPane` restores the saved windows and tabs for the current monitor setup.
+`tabs.openApplication("hello", "Hello")` opens a tablet from code.
+
+## Requirements
+
+-   Java 24 and JavaFX 24 (`javafx.controls`, `javafx.fxml`)
+-   Ikonli (`ikonli-javafx`, `ikonli-materialdesign2-pack`) for the plus tab icon
+-   Log4j API 2
+
+TabletFX is not yet published to Maven Central. Until then, build it from source with Gradle.
+
+## License
+
+Apache License 2.0, see [LICENSE.txt](LICENSE.txt).
+Copyright (c) 2023-2026 Matthias Brusdeylins.

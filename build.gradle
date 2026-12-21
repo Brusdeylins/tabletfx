@@ -1,0 +1,100 @@
+/*
+ * TabletFX: the window, tab and display-setup framework in whose tabs one application each (a Tablet) runs with its
+ * own configuration.
+ */
+
+plugins {
+    id 'java-library'
+    id 'java-test-fixtures'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
+    id 'com.diffplug.spotless' version '7.2.1'
+}
+
+version = '0.1.0'
+group = 'info.brusdeylins'
+
+repositories {
+    mavenCentral()
+}
+
+java.toolchain {
+    languageVersion = JavaLanguageVersion.of(24)
+}
+
+javafx {
+    version = "24.0.1"
+    modules = [ 'javafx.controls', 'javafx.fxml' ]
+}
+
+dependencies {
+    // The plus tab's icon (MaterialDesignP.PLUS_CIRCLE_OUTLINE)
+    implementation 'org.kordamp.ikonli:ikonli-javafx:12.4.0'
+    implementation 'org.kordamp.ikonli:ikonli-materialdesign2-pack:12.4.0'
+    implementation 'org.apache.logging.log4j:log4j-api:2.24.3'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter-api:6.0.3'
+    testImplementation 'org.junit.jupiter:junit-jupiter-engine:6.0.3'
+    testImplementation 'org.junit.jupiter:junit-jupiter-params:6.0.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
+    testImplementation 'org.assertj:assertj-core:3.27.7'
+    testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.2'
+}
+
+// The fixtures (an in-memory ConfigStore, a plain Tablet, the FX toolkit starter) compile against JavaFX
+configurations {
+    testFixturesImplementation.extendsFrom implementation
+}
+
+// Every test task gets its own user.home, so no test reads or writes the real home of the developer
+tasks.withType(Test).configureEach { Test task ->
+    def home = layout.buildDirectory.dir("test-home/${task.name}").get().asFile
+    task.doFirst { home.mkdirs() }
+    task.systemProperty 'user.home', home.absolutePath
+    task.useJUnitPlatform()
+    task.testLogging {
+        events = [ "passed", "skipped", "failed" ]
+        exceptionFormat = "full"
+    }
+}
+
+// Eclipse JDT formatter 4.26 (4 spaces, 120 columns), pinned so a plugin update does not re-format the tree
+spotless {
+    java {
+        eclipse('4.26').configFile(rootProject.file('.eclipse-formatter.xml'))
+        removeUnusedImports()
+        importOrder()
+        trimTrailingWhitespace()
+        endWithNewline()
+        licenseHeader('''/*
+ * TabletFX - multi-window tab framework for JavaFX applications
+ * Copyright (c) 2023-$YEAR Matthias Brusdeylins <matthias@brusdeylins.info>
+ * Licensed under Apache 2.0 <https://spdx.org/licenses/Apache-2.0>
+ */
+''', '(package|import|public|class|interface|enum)').updateYearWithLatest(true)
+        target 'src/main/java/**/*.java', 'src/test/java/**/*.java', 'src/testFixtures/java/**/*.java',
+                'src/archTest/java/**/*.java'
+    }
+}
+
+// The architecture rules live in their own source set, so they run even while the regular tests do not compile
+sourceSets {
+    archTest {
+        compileClasspath += sourceSets.main.output + configurations.testRuntimeClasspath
+        runtimeClasspath += output + sourceSets.main.output + configurations.testRuntimeClasspath
+    }
+}
+
+configurations {
+    archTestImplementation.extendsFrom testImplementation
+}
+
+tasks.register('archTest', Test) {
+    description = 'Runs the ArchUnit architecture rules of the archTest source set'
+    group = 'verification'
+    testClassesDirs = sourceSets.archTest.output.classesDirs
+    classpath = sourceSets.archTest.runtimeClasspath
+}
+
+tasks.named('check') {
+    dependsOn 'archTest'
+}
