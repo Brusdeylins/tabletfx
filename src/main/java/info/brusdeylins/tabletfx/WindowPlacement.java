@@ -19,7 +19,7 @@ import javafx.geometry.Rectangle2D;
  * @param maximized  whether the window is effectively maximized
  * @param fullscreen whether the window is fullscreen
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 record WindowPlacement(Rectangle2D normal, boolean maximized, boolean fullscreen) {
 

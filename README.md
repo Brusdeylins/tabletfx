@@ -7,9 +7,10 @@
 TabletFX is a window, tab and display-setup framework for JavaFX desktop applications. Each tab hosts a
 self-contained mini application, a *Tablet*, with its own lifecycle and its own configuration. The name is
 *tab* + *applet*, in the line of applet and servlet: a small application that lives in a tab. TabletFX has
-nothing to do with tablet devices; it is made for desktops with keyboard, mouse and monitors. TabletFX handles the parts that usually take months to get right: tabs that become
-windows, layouts that adapt to the monitors currently connected, and configuration that survives restarts,
-crashes and docking stations.
+nothing to do with tablet devices; it is made for desktops with keyboard, mouse and monitors.
+
+TabletFX handles the parts that usually take months to get right: tabs that become windows, layouts that adapt to
+the monitors currently connected, and configuration that survives restarts, crashes and docking stations.
 
 ![A trading workstation built on TabletFX: every tab is a Tablet, the ⊕ tab opens new ones](docs/img/tabs.png)
 
@@ -43,7 +44,7 @@ adds it in one dependency.
 
 -   **Drag and drop everywhere.** Reorder tabs, drag a tab out of the window to open it in a new window, and
     drag it back or into any other window of the application.
--   **Plus tab.** A `+` tab opens a menu of the application types you register, so users open new tablets
+-   **Plus tab.** A `+` tab opens a menu of the tablet types you register, so users open new tablets
     where they need them. Register a type with an availability, and the menu greys it out while the resources it
     needs are used up.
 
@@ -56,9 +57,9 @@ adds it in one dependency.
 
 -   **Three scopes for each tablet.** `INSTANCE` stores values for this one tab. `DISPLAY` stores values for
     this tab in this window on this monitor setup, for example the width of a side bar. `CLASS` stores values
-    shared by all tablets of one type.
+    shared by all tablets of one type. In `INSTANCE`, the keys `title` and `app-type` belong to the framework.
 -   **Configuration follows the tab.** Moving a tab to another window takes its configuration along. Closing a
-    tab removes it.
+    tab removes it; `closeTablet` closes a tablet from code the same way.
 -   **Any setting can depend on the monitor setup.** A value stored in the `DISPLAY` scope exists once per
     monitor setup, for example a zoom level, a font size or column widths. When the setup changes,
     `onDisplayChange` tells the tablet to apply the values of the new setup.
@@ -68,7 +69,8 @@ adds it in one dependency.
     follows the shape of the window: side by side in a wide window, stacked in a tall or narrow one. Sizes are kept
     per arrangement, so switching back restores the earlier size, and a new tab starts with the last size of its
     tablet type. Each instance has its own key, so a tablet can keep as many split panes as it has. A drag is
-    written once after a quiet period, not once per mouse move.
+    written once after a quiet period, not once per mouse move. Install the layout once the split has all its
+    items: the divider positions belong to that number of items.
 
     ```java
     layout = SplitLayout.forDisplay(this, "help.sidebar", split)
@@ -82,10 +84,12 @@ adds it in one dependency.
 ![A chart tablet with two side bars: contract search on the left, order book on the right](docs/img/sidebars.png)
 
 -   **Crash-safe storage.** The default `FileConfigStore` writes atomically through a temporary file. Saves can
-    be batched, and a save still pending at JVM exit is written by a shutdown hook. A file that cannot be read
+    be batched, and a batch still held back at JVM exit is written by a shutdown hook. A file that cannot be read
     is copied aside, never overwritten.
+-   **Missing tablet types lose nothing.** A saved tab whose type is not registered in this start, for example
+    because a plugin is missing, is left out but keeps its configuration. It is back once the type is.
 -   **Pluggable storage.** Implement `ConfigStore` to keep the configuration in a database, on a server or in
-    memory for tests.
+    memory for tests. A store deals in strings; the integer and boolean values are built on them.
 
 ### Lifecycle hooks
 
@@ -94,8 +98,11 @@ adds it in one dependency.
     setup.
 -   **`onTabShownChanged`** reports when a tab is hidden or its window is minimized, so heavy views such as
     canvases can release their GPU memory and rebuild on return.
--   **Fault isolation.** If a tablet fails to build its UI, its tab shows an error message. The window and all
-    other tablets keep working.
+-   **Fault isolation.** If a tablet fails to build its UI, its tab shows an error message. An error in a later
+    hook is logged. The window and all other tablets keep working.
+-   **Ask before quitting.** Consume the close request of the primary window and no tablet is closed. Once the
+    user agrees, `prepareExit` saves every window, closes the tablets and reports when the toolkit can exit.
+    Hiding the primary window closes everything for good, so to put it away, minimize it.
 -   **Fast startup.** The saved layout is restored after the main window is shown, not before it.
 
 ## Quick start
@@ -112,23 +119,10 @@ public class HelloTablet extends AbstractTablet
         setIntProperty(Scope.CLASS, "opened", opened);
         tab.setContent(new Label("Hello tablet #" + opened));
     }
-
-    @Override
-    public void onInit()
-    {
-    }
-
-    @Override
-    public void onDeinit(boolean appGettingDestroyed)
-    {
-    }
-
-    @Override
-    public void onDisplayChange()
-    {
-    }
 }
 ```
+
+`onInit`, `onDeinit`, `onDisplayChange` and `onTabShownChanged` do nothing until you override them.
 
 A `TabletRegistry` creates tablets by type: register each type with its constructor and its icon. The host
 builds the `TabletPane` from a `TabletEnvironment`:
@@ -137,37 +131,42 @@ builds the `TabletPane` from a `TabletEnvironment`:
 TabletRegistry registry = new TabletRegistry();
 registry.register("hello", HelloTablet::new, () -> null); // type, constructor, icon (null for none)
 
-ConfigStore store = new FileConfigStore(Path.of(System.getProperty("user.home"), ".myapp"), StartupObserver.NONE);
-TabletPane tabs = new TabletPane(new TabletEnvironment(
-        "My App",                                   // window title
-        null,                                       // drag shadow color, null for light blue
-        store,                                      // where windows, setups and tablet configuration live
-        registry,
-        List.of(new PlusMenuEntry("Hello", "hello")),
-        null,                                       // startup observer, null for none
-        null,                                       // scene fill of secondary windows, null to inherit
-        null));                                     // language of the framework texts, null for English
+ConfigStore store = new FileConfigStore(Path.of(System.getProperty("user.home"), ".myapp"));
+TabletPane tabs = new TabletPane(TabletEnvironment.builder(store, registry)
+        .windowTitle("My App")
+        .plusMenu(PlusMenuEntry.of("hello", "Hello"))   // type, title
+        .build());
 
-stage.setScene(new Scene(tabs, 1200, 800));
-stage.show();
+stage.setScene(new Scene(tabs));
+stage.show();                                       // 800 x 600 on the first start, then as the user left it
 ```
 
+The icon is any JavaFX `Node`: an image, a shape or a glyph of an icon library your application brings, such as
+[Ikonli](https://kordamp.org/ikonli/). It is created anew for each tab and menu entry:
+
+```java
+registry.register("hello", HelloTablet::new, () -> new ImageView(helloImage));
+registry.register("chart", ChartTablet::new, () -> new FontIcon("mdi2c-chart-line"));   // with Ikonli
+```
+
+The plus tab looks like a button in the text color of the tabs; restyle it through its style class `plus-tab`.
+
 On the first show, the `TabletPane` restores the saved windows and tabs for the current monitor setup.
-`tabs.openApplication("hello", "Hello")` opens a tablet from code.
+`tabs.openTablet("hello", "Hello")` opens a tablet from code. The builder also takes the drag shadow color, a
+startup observer, the scene fill of secondary windows and the language of the framework texts.
 
 ## Requirements
 
 -   Java 24 and JavaFX 24 (`javafx.controls`, `javafx.fxml`)
--   Ikonli (`ikonli-javafx`, `ikonli-materialdesign2-pack`) for the plus tab icon
--   Log4j API 2
+-   No further library
 
 TabletFX is on [Maven Central](https://central.sonatype.com/artifact/info.brusdeylins/tabletfx). JavaFX is not a
 dependency of the published artifact: the application brings its own JavaFX for its platform.
 
 ```groovy
 dependencies {
-    implementation 'info.brusdeylins:tabletfx:0.1.0'
-    testImplementation testFixtures('info.brusdeylins:tabletfx:0.1.0')   // optional: test helpers
+    implementation 'info.brusdeylins:tabletfx:0.9.0'
+    testImplementation testFixtures('info.brusdeylins:tabletfx:0.9.0')   // optional: test helpers
 }
 ```
 
@@ -175,9 +174,15 @@ dependencies {
 <dependency>
     <groupId>info.brusdeylins</groupId>
     <artifactId>tabletfx</artifactId>
-    <version>0.1.0</version>
+    <version>0.9.0</version>
 </dependency>
 ```
+
+### Logging
+
+TabletFX logs through `System.Logger` of the JDK: without further setup to the console, or into the logging of your
+application with a bridge on its class path, such as `org.apache.logging.log4j:log4j-jpl` for Log4j or
+`org.slf4j:slf4j-jdk-platform-logging` for SLF4J.
 
 ## License
 

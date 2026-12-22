@@ -18,13 +18,14 @@ public interface TabletConfig
     /**
      * The scope of a configuration value.
      * <ul>
-     * <li>{@link #INSTANCE}: per-tab-instance — keyed by {@code applicationID}.
-     * Used for the state of one tab, such as what it shows.</li>
-     * <li>{@link #DISPLAY}: per-display+window+application — keyed by
-     * {@code (displayID, windowID, applicationID)}. Used for layout state
+     * <li>{@link #INSTANCE}: per-tab-instance — keyed by {@code tabletID}.
+     * Used for the state of one tab, such as what it shows. The keys {@code title} and {@code app-type} are the
+     * framework's own: an access to them throws an {@link IllegalArgumentException}.</li>
+     * <li>{@link #DISPLAY}: per-display+window+tablet — keyed by
+     * {@code (displayID, windowID, tabletID)}. Used for layout state
      * that travels with the display configuration.</li>
-     * <li>{@link #CLASS}: per-application-type, shared across all instances of the
-     * same type. Keyed by the lower-cased application type. Used for
+     * <li>{@link #CLASS}: per tablet type, shared across all instances of the
+     * same type. Keyed by the lower-cased tablet type. Used for
      * cross-instance defaults that propagate to every tablet of the same
      * type.</li>
      * </ul>
@@ -144,7 +145,6 @@ public interface TabletConfig
      * thread holds already.
      *
      * @param work the property changes to save together
-     * @throws IllegalStateException when another thread holds a save batch
      * @since 0.1.0
      */
     void inSaveBatch(Runnable work);

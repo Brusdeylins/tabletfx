@@ -1,0 +1,20 @@
+/*
+ * The plus tab looks like a button: the colors the JavaFX default theme draws a tab's box with are transparent.
+ * Other themes do not use them and keep their look.
+ */
+.plus-tab {
+    -fx-outer-border: transparent;
+    -fx-inner-border: transparent;
+    -fx-inner-border-bottomup: transparent;
+    -fx-body-color: transparent;
+    -fx-body-color-bottomup: transparent;
+    -fx-background: transparent;
+}
+
+.plus-tab:hover {
+    -fx-body-color: rgba(128, 128, 128, 0.25);
+    -fx-body-color-bottomup: rgba(128, 128, 128, 0.25);
+
+    /* drawn instead of the body while the tab is selected, as the only one */
+    -fx-background: rgba(128, 128, 128, 0.25);
+}

@@ -29,20 +29,20 @@ final class SplitLayoutHost implements AutoCloseable
     {
         JavaFxTestSupport.startToolkit();
         pane = onFx(() -> new TabletPane(new TabletEnvironment("test", Color.BLACK, store,
-                new PlainTabApp.Factory(), null, null, null, null)));
+                new PlainTablet.Factory(), null, null, null, null)));
     }
 
 
     /** A fresh tablet of the shared type: no DISPLAY value of its own, the type's CLASS values. */
     AbstractTablet open()
     {
-        return onFx(() -> (AbstractTablet) pane.openApplication("help", "Help"));
+        return onFx(() -> (AbstractTablet) pane.openTablet("help", "Help"));
     }
 
 
-    static String read(AbstractTablet app, Scope scope, String key)
+    static String read(AbstractTablet tablet, Scope scope, String key)
     {
-        return onFx(() -> app.getStringProperty(scope, key, null));
+        return onFx(() -> tablet.getStringProperty(scope, key, null));
     }
 
 

@@ -5,7 +5,8 @@
  */
 package info.brusdeylins.tabletfx;
 
-import java.lang.invoke.MethodHandles;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,21 +18,19 @@ import javafx.scene.Parent;
 import javafx.scene.control.SplitPane;
 import javafx.scene.control.Tab;
 import javafx.stage.Screen;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 /**
- * Tears the dragged tab off into a window of its own — the drop landed outside every window of the group.
+ * Tears the dragged tab off into a window of its own — the drop landed outside the window it came from.
  * FX thread only.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 final class TabTearOff
 {
 
     // Logger
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(TabTearOff.class.getName());
 
     // The size of the torn-off window
     private static final double WINDOW_WIDTH = 800;
@@ -59,10 +58,16 @@ final class TabTearOff
         if (tab == null)
             return;
 
-        // Get the source TabPane from the current dragging support
+        // Closed or moved while it was dragged: only the window it came from tears it off
         TabletPane sourceTabPane = support.getSourceTabPane();
-        if (sourceTabPane == null)
+        if (sourceTabPane == null || tab.getTabPane() != sourceTabPane)
             return;
+
+        // A tab without a tablet stays where it is: no configuration could restore its window
+        if (source.tabletOf(tab) == null) {
+            log.log(Level.WARNING, "tearOff: the tab holds no tablet, it stays in its window");
+            return;
+        }
 
         // JavaFX resets SplitPane divider positions when a node is re-parented into a fresh Stage
         // (JDK-8092863): the new scene's first layout pass is treated as a resize and overrides the
@@ -71,43 +76,51 @@ final class TabTearOff
         Map<SplitPane, double[]> savedDividers = new IdentityHashMap<>();
         if (tab.getContent() != null)
             for (Node splitNode : tab.getContent().lookupAll(".split-pane"))
-                if (splitNode instanceof SplitPane sp)
+                // a SplitLayout keeps the pixel size of its side on its own, the old fraction would count as a drag
+                if (splitNode instanceof SplitPane sp && !sp.getProperties().containsKey(SplitLayout.class))
                     savedDividers.put(sp, sp.getDividerPositions());
 
-        // Remove the tab from the source TabPane
-        sourceTabPane.getTabs().remove(tab);
+        // The window it came from stays open until the tab has arrived, so the tab can return to it
+        int index = sourceTabPane.getTabs().indexOf(tab);
+        boolean suspended = sourceTabPane.suspendAutoClose(true);
+        try {
+            // Remove the tab from the source TabPane
+            sourceTabPane.takeOff(tab);
 
-        // move the tab in the configuration
-        if (source.applicationOf(tab) == null) {
-            log.error("tearOff: Application from tab is NULL, cannot create new window.");
-            return;
+            // Create and SHOW the new window while it is still empty, THEN hand the dragged tab over.
+            // This way the tab's content is re-parented into a live, on-screen scene and lays out against
+            // real viewport dimensions — exactly like opening a tablet through the + button. Adding it while
+            // the pane is still scene-less leaves virtualized content (e.g. RichTextFX) un-measured, which
+            // renders as white gaps and non-filling regions until the tab is dragged back.
+            TabletPane newTabPane = source.newSecondaryPane("win" + source.getLayoutStore().getNextWindowID());
+
+            // the new window opens at the drop position, kept on the screen under the pointer
+            List<Screen> screens = Screen.getScreensForRectangle(screenX, screenY, 1, 1);
+            Screen screen = screens.isEmpty() ? Screen.getPrimary() : screens.getFirst();
+            Point2D origin = windowOrigin(screenX, screenY, screen.getVisualBounds());
+            SecondaryWindowOpener.openAt(
+                    newTabPane,
+                    source.getScene(),
+                    origin.getX(),
+                    origin.getY(),
+                    (stage) -> {
+                        stage.setWidth(WINDOW_WIDTH);
+                        stage.setHeight(WINDOW_HEIGHT);
+                    });
+
+            // Hand the tab over into the now-live scene, then move its configuration across
+            newTabPane.getTabs().add(tab);
+            newTabPane.getSelectionModel().select(tab);
+            newTabPane.moveTabConfigFromPane(tab, source);
+        } catch (RuntimeException e) {
+            log.log(Level.ERROR, "tearOff: the new window failed, a tab without a window returns to its old one", e);
+            if (tab.getTabPane() == null) {
+                sourceTabPane.getTabs().add(Math.min(index, sourceTabPane.getTabs().size()), tab);
+                sourceTabPane.getSelectionModel().select(tab);
+            }
+        } finally {
+            sourceTabPane.suspendAutoClose(suspended);
         }
-
-        // Create and SHOW the new window while it is still empty, THEN hand the dragged tab over.
-        // This way the tab's content is re-parented into a live, on-screen scene and lays out against
-        // real viewport dimensions — exactly like opening an app through the + button. Adding it while
-        // the pane is still scene-less leaves virtualized content (e.g. RichTextFX) un-measured, which
-        // renders as white gaps and non-filling regions until the tab is dragged back.
-        TabletPane newTabPane = source.newSecondaryPane("win" + source.getAppPropertyManager().getNextWindowID());
-
-        // the new window opens at the drop position, kept on the screen under the pointer
-        List<Screen> screens = Screen.getScreensForRectangle(screenX, screenY, 1, 1);
-        Screen screen = screens.isEmpty() ? Screen.getPrimary() : screens.getFirst();
-        Point2D origin = windowOrigin(screenX, screenY, screen.getVisualBounds());
-        SecondaryWindowOpener.openAt(
-                newTabPane,
-                source.getScene(),
-                origin.getX(),
-                origin.getY(),
-                (stage) -> {
-                    stage.setWidth(WINDOW_WIDTH);
-                    stage.setHeight(WINDOW_HEIGHT);
-                });
-
-        // Hand the tab over into the now-live scene, then move its configuration across
-        newTabPane.getTabs().add(tab);
-        newTabPane.getSelectionModel().select(tab);
-        newTabPane.moveTabConfigFromPane(tab, source);
 
         // Once the new window has settled, reassert the captured divider positions (JavaFX resets
         // them on re-parent, JDK-8092863) and re-run a layout pass so re-parented canvases / anchored

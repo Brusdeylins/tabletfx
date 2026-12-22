@@ -19,25 +19,31 @@ package info.brusdeylins.tabletfx;
  * one. A sequence of calls (several setters, a prefix rename) is not atomic: a concurrent reader or save may see it
  * midway. A batch only defers the saves of its owner thread, it locks out no other thread.
  *
+ * <p>
+ * The integer and boolean values are strings to a store: their accessors work on the string ones by default.
+ *
  * @author Matthias Brusdeylins
  */
 public interface ConfigStore
 {
 
-    /** Loads the stored configuration. */
+    /**
+     * Loads the stored configuration. Every window group calls it once on its store: a store shared by several groups
+     * keeps the values set since the first call.
+     */
     void load();
 
 
     /** Saves the configuration — held back while the calling thread holds a batch. */
-    public void save();
+    void save();
 
 
     /**
      * Holds back the {@link #save()}s of the calling thread until the matching {@link #endBatch()},
-     * which saves once if one was held back. Reentrant; other threads keep saving at once.
+     * which saves once if one was held back. Reentrant; other threads keep saving at once, or hold a batch of
+     * their own at the same time.
      *
-     * @throws IllegalStateException when another thread holds a batch
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void beginBatch();
 
@@ -46,13 +52,9 @@ public interface ConfigStore
      * Ends one {@link #beginBatch()} level; the outermost one saves once if a save was held back.
      *
      * @throws IllegalStateException when the calling thread holds no batch
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void endBatch();
-
-
-    /** Get all properties as a JSON String */
-    public String toJsonString();
 
 
     /**
@@ -114,35 +116,54 @@ public interface ConfigStore
 
 
     /**
-     * Get a Int property
+     * Get an integer property
      *
      * @param section the section of the property (must not be null or empty)
      * @param key     the key of the property (must not be null or empty)
-     * @throws ConfigNotFoundException if the property does not exist
+     * @throws ConfigNotFoundException if the property does not exist or is no integer
      * @return the property value as int
      */
-    int getIntProperty(String section, String key) throws ConfigNotFoundException;
+    default int getIntProperty(String section, String key) throws ConfigNotFoundException
+    {
+        String value = getStringProperty(section, key);
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            throw new ConfigNotFoundException("Cannot parse integer value: " + value + " for " + section + "." + key);
+        }
+    }
 
 
     /**
-     * Get a Int property with default value (no exception)
+     * Get an integer property with default value (no exception)
      *
      * @param section      the section of the property (must not be null or empty)
      * @param key          the key of the property (must not be null or empty)
-     * @param defaultValue the default value to return if property not found or parameters invalid
-     * @return the property value or defaultValue if not found/invalid parameters
+     * @param defaultValue the default value to return if property not found, no integer or parameters invalid
+     * @return the property value or defaultValue if not found/no integer/invalid parameters
      */
-    int getIntProperty(String section, String key, int defaultValue);
+    default int getIntProperty(String section, String key, int defaultValue)
+    {
+        String value = getStringProperty(section, key, null);
+        try {
+            return value != null ? Integer.parseInt(value.trim()) : defaultValue;
+        } catch (NumberFormatException e) {
+            return defaultValue;
+        }
+    }
 
 
     /**
-     * Set a Int property
+     * Set an integer property
      *
      * @param section the section of the property
      * @param key     the key of the property
      * @param value   the value of the property
      */
-    void setIntProperty(String section, String key, int value);
+    default void setIntProperty(String section, String key, int value)
+    {
+        setStringProperty(section, key, Integer.toString(value));
+    }
 
 
     /**
@@ -153,7 +174,10 @@ public interface ConfigStore
      * @throws ConfigNotFoundException if the property does not exist
      * @return the property value as boolean
      */
-    boolean getBooleanProperty(String section, String key) throws ConfigNotFoundException;
+    default boolean getBooleanProperty(String section, String key) throws ConfigNotFoundException
+    {
+        return Boolean.parseBoolean(getStringProperty(section, key).trim());
+    }
 
 
     /**
@@ -164,7 +188,11 @@ public interface ConfigStore
      * @param defaultValue the default value to return if property not found or parameters invalid
      * @return the property value or defaultValue if not found/invalid parameters
      */
-    boolean getBooleanProperty(String section, String key, boolean defaultValue);
+    default boolean getBooleanProperty(String section, String key, boolean defaultValue)
+    {
+        String value = getStringProperty(section, key, null);
+        return value != null ? Boolean.parseBoolean(value.trim()) : defaultValue;
+    }
 
 
     /**
@@ -174,5 +202,8 @@ public interface ConfigStore
      * @param key     the key of the property
      * @param value   the value of the property
      */
-    void setBooleanProperty(String section, String key, boolean value);
+    default void setBooleanProperty(String section, String key, boolean value)
+    {
+        setStringProperty(section, key, Boolean.toString(value));
+    }
 }

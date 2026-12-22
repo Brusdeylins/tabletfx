@@ -31,7 +31,7 @@ class SplitLayoutDividerTest
 {
 
     private SplitLayoutHost host;
-    private AbstractTablet app;
+    private AbstractTablet tablet;
     private SplitPane split;
     private SplitLayout layout;
 
@@ -40,7 +40,7 @@ class SplitLayoutDividerTest
     void open()
     {
         host = new SplitLayoutHost();
-        app = host.open();
+        tablet = host.open();
     }
 
 
@@ -73,15 +73,15 @@ class SplitLayoutDividerTest
     void aStoredPositionWinsOverTheDefault_andNothingIsFiledByTheApply()
     {
         onFx(() -> {
-            app.setStringProperty(Scope.DISPLAY, "help.split.h.0", "0.35");
+            tablet.setStringProperty(Scope.DISPLAY, "help.split.h.0", "0.35");
             layOut();
-            layout = SplitLayout.forDisplay(app, "help.split", split).dividers(0.22).install();
+            layout = SplitLayout.forDisplay(tablet, "help.split", split).dividers(0.22).install();
         });
         settle(); // the apply gate releases on the next pulse
 
         assertThat(onFx(() -> split.getDividerPositions()[0])).isCloseTo(0.35, within(0.01));
         onFx(() -> layout.flushForTest());
-        assertThat(read(app, Scope.CLASS, "help.split.h.0")).as("a restored position is no user drag").isNull();
+        assertThat(read(tablet, Scope.CLASS, "help.split.h.0")).as("a restored position is no user drag").isNull();
     }
 
 
@@ -90,7 +90,7 @@ class SplitLayoutDividerTest
     {
         onFx(() -> {
             layOut();
-            SplitLayout.forDisplay(app, "help.split", split).dividers(0.22).install();
+            SplitLayout.forDisplay(tablet, "help.split", split).dividers(0.22).install();
         });
 
         assertThat(onFx(() -> split.getDividerPositions()[0])).isCloseTo(0.22, within(0.01));
@@ -102,7 +102,7 @@ class SplitLayoutDividerTest
     {
         onFx(() -> {
             layOut();
-            layout = SplitLayout.forDisplay(app, "editor.split.left", split).dividers(0.18).install();
+            layout = SplitLayout.forDisplay(tablet, "editor.split.left", split).dividers(0.18).install();
         });
         settle(); // gate released
         onFx(() -> {
@@ -110,10 +110,10 @@ class SplitLayoutDividerTest
             layout.flushForTest();
         });
 
-        assertThat(Double.parseDouble(read(app, Scope.DISPLAY, "editor.split.left.h.0"))).isCloseTo(0.6,
+        assertThat(Double.parseDouble(read(tablet, Scope.DISPLAY, "editor.split.left.h.0"))).isCloseTo(0.6,
                 within(0.01));
-        assertThat(read(app, Scope.CLASS, "editor.split.left.h.0"))
-                .isEqualTo(read(app, Scope.DISPLAY, "editor.split.left.h.0"));
+        assertThat(read(tablet, Scope.CLASS, "editor.split.left.h.0"))
+                .isEqualTo(read(tablet, Scope.DISPLAY, "editor.split.left.h.0"));
     }
 
 
@@ -122,9 +122,9 @@ class SplitLayoutDividerTest
     {
         for (String corrupt : new String[]{"NaN", "Infinity", "-Infinity"}) {
             onFx(() -> {
-                app.setStringProperty(Scope.DISPLAY, "help.split.h.0", corrupt);
+                tablet.setStringProperty(Scope.DISPLAY, "help.split.h.0", corrupt);
                 layOut();
-                SplitLayout.forDisplay(app, "help.split", split).dividers(0.22).install();
+                SplitLayout.forDisplay(tablet, "help.split", split).dividers(0.22).install();
             });
 
             assertThat(onFx(() -> split.getDividerPositions()[0])).as(corrupt).isCloseTo(0.22, within(0.01));
@@ -137,7 +137,7 @@ class SplitLayoutDividerTest
     {
         onFx(() -> {
             layOut();
-            layout = SplitLayout.forDisplay(app, "editor.split.left", split).dividers(0.18).install();
+            layout = SplitLayout.forDisplay(tablet, "editor.split.left", split).dividers(0.18).install();
         });
         settle();
         host.clearBatches();
@@ -149,7 +149,7 @@ class SplitLayoutDividerTest
 
         onFx(() -> {
             drag(0.4);
-            drag(Double.parseDouble(app.getStringProperty(Scope.DISPLAY, "editor.split.left.h.0", null)));
+            drag(Double.parseDouble(tablet.getStringProperty(Scope.DISPLAY, "editor.split.left.h.0", null)));
             layout.flushForTest();
         });
 
@@ -166,7 +166,7 @@ class SplitLayoutDividerTest
     {
         AbstractTablet tabB = host.open();
         SplitPane splitA = onFx(() -> layOutThree());
-        SplitLayout layoutA = onFx(() -> SplitLayout.forDisplay(app, "widget.split", splitA).install());
+        SplitLayout layoutA = onFx(() -> SplitLayout.forDisplay(tablet, "widget.split", splitA).install());
         SplitPane splitB = onFx(() -> layOutThree());
         SplitLayout layoutB = onFx(() -> SplitLayout.forDisplay(tabB, "widget.split", splitB).install());
         settle(); // the apply gates release
@@ -213,14 +213,14 @@ class SplitLayoutDividerTest
     void applyAgainRestoresTheDisplaysPositionAfterADrag()
     {
         onFx(() -> {
-            app.setStringProperty(Scope.DISPLAY, "widget.split.h.0", "0.3");
+            tablet.setStringProperty(Scope.DISPLAY, "widget.split.h.0", "0.3");
             layOut();
-            layout = SplitLayout.forDisplay(app, "widget.split", split).install();
+            layout = SplitLayout.forDisplay(tablet, "widget.split", split).install();
         });
         settle();
         onFx(() -> {
             drag(0.8);
-            app.setStringProperty(Scope.DISPLAY, "widget.split.h.0", "0.45"); // what the OTHER display had filed
+            tablet.setStringProperty(Scope.DISPLAY, "widget.split.h.0", "0.45"); // what the OTHER display had filed
             layout.apply(); // onDisplayChange
             split.layout();
         });

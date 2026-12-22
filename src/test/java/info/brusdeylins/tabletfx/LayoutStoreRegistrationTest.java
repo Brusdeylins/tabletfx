@@ -10,7 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.Test;
 
 /**
- * The window lists of {@link LayoutStore} per display setup: an application is registered in the one
+ * The window lists of {@link LayoutStore} per display setup: a tablet is registered in the one
  * window it opens in, and a display change that keeps it in its window lists it there for the new setup — the
  * layouts of the other setups stay as they are.
  *
@@ -34,11 +34,11 @@ class LayoutStoreRegistrationTest
 
 
     @Test
-    void aNewApplicationIsListedInItsWindowOfItsSetupOnly()
+    void aNewTabletIsListedInItsWindowOfItsSetupOnly()
     {
         InMemoryConfigStore props = twoSetups();
 
-        new LayoutStore(props).addApplicationID("set1", "win2", "app2");
+        new LayoutStore(props).addTabletID("set1", "win2", "app2");
 
         assertThat(props.getStringProperty("tab", "app-ids", null)).isEqualTo("app1,app2");
         assertThat(props.getStringProperty("tab.set1.win2", "app-ids", null)).isEqualTo("app2");
@@ -49,11 +49,11 @@ class LayoutStoreRegistrationTest
 
 
     @Test
-    void aMoveWithinTheSameWindowListsTheApplicationForASetupThatDidNotListIt()
+    void aMoveWithinTheSameWindowListsTheTabletForASetupThatDidNotListIt()
     {
         InMemoryConfigStore props = twoSetups();
 
-        new LayoutStore(props).moveApplicationID("set2", "win1", "win1", "app1");
+        new LayoutStore(props).moveTabletID("set2", "win1", "win1", "app1");
 
         assertThat(props.getStringProperty("tab.set2.win1", "app-ids", null)).isEqualTo("app1");
         assertThat(props.getStringProperty("tab.set1.win1", "app-ids", null)).isEqualTo("app1");

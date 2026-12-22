@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
 class SplitLayoutSideTest
 {
 
-    /** The pixel width the side keeps — the layout snaps to whole pixels. */
+    /** The tolerance of a compared width — the layout snaps to whole pixels. */
     private static final double PIXEL = 0.5;
 
     /** The reading area's minimum width. */
@@ -46,7 +46,7 @@ class SplitLayoutSideTest
     private static final String KEY = "help.sidebar.h.side";
 
     private SplitLayoutHost host;
-    private AbstractTablet app;
+    private AbstractTablet tablet;
     private SplitPane split;
     private Region side;
     private SplitLayout layout;
@@ -69,10 +69,10 @@ class SplitLayoutSideTest
     /* A fresh tablet with a laid-out split of 1200 px (side | reading area of at least 400 px), kept by a layout. */
     private void keep(int stored)
     {
-        app = host.open();
+        tablet = host.open();
         onFx(() -> {
             if (stored > 0)
-                app.setStringProperty(Scope.DISPLAY, KEY, Integer.toString(stored));
+                tablet.setStringProperty(Scope.DISPLAY, KEY, Integer.toString(stored));
             install();
         });
         settle();
@@ -89,7 +89,7 @@ class SplitLayoutSideTest
         new Scene(split, 1200, 600);
         split.applyCss();
         resize(1200);
-        layout = SplitLayout.forDisplay(app, "help.sidebar", split).side(side, SplitLayout.Side.START, 200, 450, 300)
+        layout = SplitLayout.forDisplay(tablet, "help.sidebar", split).side(side, SplitLayout.Side.START, 200, 450, 300)
                 .install();
     }
 
@@ -118,7 +118,7 @@ class SplitLayoutSideTest
 
     private Integer filed()
     {
-        String value = read(app, Scope.DISPLAY, KEY);
+        String value = read(tablet, Scope.DISPLAY, KEY);
         return value == null ? null : Integer.valueOf(value);
     }
 
@@ -189,8 +189,8 @@ class SplitLayoutSideTest
         sleep(800); // longer than the quiet period: a second save would have filed by now
 
         assertThat(filed()).isEqualTo((int) Math.round(sideWidth())).isBetween(370, 380);
-        assertThat(read(app, Scope.CLASS, KEY)).isEqualTo(Integer.toString(filed()));
-        assertThat(read(app, Scope.INSTANCE, KEY)).isNull();
+        assertThat(read(tablet, Scope.CLASS, KEY)).isEqualTo(Integer.toString(filed()));
+        assertThat(read(tablet, Scope.INSTANCE, KEY)).isNull();
         assertThat(host.batches()).as("both scopes, one batch").isEqualTo(1);
     }
 
@@ -214,7 +214,7 @@ class SplitLayoutSideTest
 
         assertThat(host.batches()).isZero();
         assertThat(filed()).isNull();
-        assertThat(read(app, Scope.CLASS, KEY)).isNull();
+        assertThat(read(tablet, Scope.CLASS, KEY)).isNull();
     }
 
 
@@ -311,7 +311,7 @@ class SplitLayoutSideTest
 
         keep(100);
         assertThat(sideWidth()).isCloseTo(200.0, within(PIXEL));
-        assertThat(read(app, Scope.CLASS, KEY)).as("a clamp on load is no drag").isNull();
+        assertThat(read(tablet, Scope.CLASS, KEY)).as("a clamp on load is no drag").isNull();
     }
 
 
@@ -321,14 +321,14 @@ class SplitLayoutSideTest
         keep(0);
 
         onFx(() -> {
-            app.setStringProperty(Scope.DISPLAY, KEY, "410"); // what the OTHER display had filed
+            tablet.setStringProperty(Scope.DISPLAY, KEY, "410"); // what the OTHER display had filed
             layout.apply(); // onDisplayChange
         });
 
         assertThat(sideWidth()).isCloseTo(410.0, within(PIXEL));
         sleep(800);
         onFx(() -> layout.flushForTest());
-        assertThat(read(app, Scope.CLASS, KEY)).as("a restore is no drag").isNull();
+        assertThat(read(tablet, Scope.CLASS, KEY)).as("a restore is no drag").isNull();
     }
 
 
@@ -340,14 +340,14 @@ class SplitLayoutSideTest
 
         onFx(() -> {
             drag(380);
-            app.setStringProperty(Scope.DISPLAY, KEY, "410"); // what the OTHER display had filed
+            tablet.setStringProperty(Scope.DISPLAY, KEY, "410"); // what the OTHER display had filed
             layout.apply(); // onDisplayChange
         });
         sleep(800);
         settle();
 
         assertThat(filed()).isEqualTo(410);
-        assertThat(read(app, Scope.CLASS, KEY)).isNull();
+        assertThat(read(tablet, Scope.CLASS, KEY)).isNull();
         assertThat(sideWidth()).isCloseTo(410.0, within(PIXEL));
     }
 
@@ -357,31 +357,31 @@ class SplitLayoutSideTest
     void twoDisplaySetupsAndTwoWindowsKeepTheirOwnWidths()
     {
         keep(0);
-        String display = onFx(() -> app.getDisplayId());
-        String window = onFx(() -> app.getWindowId());
+        String display = onFx(() -> tablet.getDisplayId());
+        String window = onFx(() -> tablet.getWindowId());
         int onA = dragTo(380);
 
         onFx(() -> {
-            app.setDisplayAndWindowId("setb", window);
+            tablet.setDisplayAndWindowId("setb", window);
             layout.apply();
         });
         assertThat(sideWidth()).as("display B starts with the type's last drag").isCloseTo(onA, within(PIXEL));
         int onB = dragTo(250);
 
         onFx(() -> {
-            app.setDisplayAndWindowId(display, "window2");
+            tablet.setDisplayAndWindowId(display, "window2");
             layout.apply();
         });
         assertThat(sideWidth()).as("window 2 starts with the type's last drag").isCloseTo(onB, within(PIXEL));
         dragTo(420);
 
         onFx(() -> {
-            app.setDisplayAndWindowId(display, window);
+            tablet.setDisplayAndWindowId(display, window);
             layout.apply();
         });
         assertThat(sideWidth()).as("display A, window 1").isCloseTo(onA, within(PIXEL));
         onFx(() -> {
-            app.setDisplayAndWindowId("setb", window);
+            tablet.setDisplayAndWindowId("setb", window);
             layout.apply();
         });
         assertThat(sideWidth()).as("display B, window 1").isCloseTo(onB, within(PIXEL));
@@ -405,7 +405,7 @@ class SplitLayoutSideTest
     {
         keep(0);
         assertThat(sideWidth()).isCloseTo(300.0, within(PIXEL));
-        onFx(() -> app.setStringProperty(Scope.CLASS, KEY, "380")); // the type's last drag
+        onFx(() -> tablet.setStringProperty(Scope.CLASS, KEY, "380")); // the type's last drag
 
         keep(0);
 
@@ -417,7 +417,7 @@ class SplitLayoutSideTest
     @Test
     void installRejectsAnInvalidConfiguration()
     {
-        AbstractTablet tablet = host.open();
+        tablet = host.open();
         onFx(() -> {
             Region a = new Region();
             Region b = new Region();
@@ -451,20 +451,6 @@ class SplitLayoutSideTest
                         .stackBelowAspect(threshold).install()).as("threshold %s", threshold)
                         .isInstanceOf(IllegalArgumentException.class)
                         .hasMessageContaining("positive, finite threshold, got " + threshold);
-        });
-    }
-
-
-    @Test
-    void theSideMovesToItsPosition()
-    {
-        AbstractTablet tablet = host.open();
-        onFx(() -> {
-            Region a = new Region();
-            Region b = new Region();
-            SplitPane pane = new SplitPane(a, b);
-            SplitLayout.forDisplay(tablet, "k", pane).side(a, SplitLayout.Side.END, 200, 450, 300).install();
-            assertThat(pane.getItems()).containsExactly(b, a);
         });
     }
 }

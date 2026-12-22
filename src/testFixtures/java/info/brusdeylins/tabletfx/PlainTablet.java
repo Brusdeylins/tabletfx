@@ -11,37 +11,19 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
 
 /**
- * Shared fixture of the tab-bar restore tests: an application with a trivial UI and no data path,
+ * Shared fixture of the tab-bar restore tests: a tablet with a trivial UI and no data path,
  * and the factory that creates it.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
-public final class PlainTabApp extends AbstractTablet
+public final class PlainTablet extends AbstractTablet
 {
 
     @Override
     public void createUI(Tab tab)
     {
         tab.setContent(new Label("content"));
-    }
-
-
-    @Override
-    public void onInit()
-    {
-    }
-
-
-    @Override
-    public void onDeinit(boolean appGettingDestroyed)
-    {
-    }
-
-
-    @Override
-    public void onDisplayChange()
-    {
     }
 
 
@@ -52,12 +34,14 @@ public final class PlainTabApp extends AbstractTablet
         private final String failingType;
 
 
+        /** A factory that creates every type. */
         public Factory()
         {
             this(null);
         }
 
 
+        /** A factory whose instance creation throws for {@code failingType}. */
         public Factory(String failingType)
         {
             this.failingType = failingType;
@@ -65,25 +49,25 @@ public final class PlainTabApp extends AbstractTablet
 
 
         @Override
-        public Tablet createApplicationInstance(String applicationType)
+        public Tablet createTablet(String type)
         {
-            if (applicationType.equals(failingType))
-                throw new IllegalStateException("instance creation failed for " + applicationType);
-            return new PlainTabApp();
+            if (type.equals(failingType))
+                throw new IllegalStateException("instance creation failed for " + type);
+            return new PlainTablet();
         }
 
 
         @Override
-        public Node createApplicationIcon(String applicationType)
+        public Node createIcon(String type)
         {
-            return new Label(applicationType);
+            return new Label(type);
         }
 
 
         @Override
-        public boolean isRegistered(String applicationType)
+        public boolean isRegistered(String type)
         {
-            return Set.of("chart", "help").contains(applicationType);
+            return Set.of("chart", "help").contains(type);
         }
     }
 }

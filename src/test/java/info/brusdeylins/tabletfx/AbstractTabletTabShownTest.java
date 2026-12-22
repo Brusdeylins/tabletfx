@@ -25,13 +25,13 @@ import org.junit.jupiter.api.Test;
  * shows none of its tabs, so its charts load behind the shown ones.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class AbstractTabletTabShownTest
 {
 
-    /* An app recording every visibility delivered to it. */
-    private static final class RecordingApp extends AbstractTablet
+    /* A tablet recording every visibility delivered to it. */
+    private static final class RecordingTablet extends AbstractTablet
     {
         private final List<Boolean> deliveries = new ArrayList<>();
 
@@ -40,24 +40,6 @@ class AbstractTabletTabShownTest
         public void createUI(Tab tab)
         {
             tab.setContent(new Label("content"));
-        }
-
-
-        @Override
-        public void onInit()
-        {
-        }
-
-
-        @Override
-        public void onDeinit(boolean appGettingDestroyed)
-        {
-        }
-
-
-        @Override
-        public void onDisplayChange()
-        {
         }
 
 
@@ -71,16 +53,16 @@ class AbstractTabletTabShownTest
 
     private static final TabletFactory RECORDING = new TabletFactory() {
         @Override
-        public Tablet createApplicationInstance(String applicationType)
+        public Tablet createTablet(String type)
         {
-            return new RecordingApp();
+            return new RecordingTablet();
         }
 
 
         @Override
-        public Node createApplicationIcon(String applicationType)
+        public Node createIcon(String type)
         {
-            return new Label(applicationType);
+            return new Label(type);
         }
     };
 
@@ -130,9 +112,9 @@ class AbstractTabletTabShownTest
             stage.setScene(new Scene(pane));
 
             /* init delivers the unselected state, the selection on adding the tab the shown one */
-            RecordingApp shown = (RecordingApp) pane.openApplication("chart", "Chart");
+            RecordingTablet shown = (RecordingTablet) pane.openTablet("chart", "Chart");
             assertThat(shown.deliveries).containsExactly(false, true);
-            RecordingApp behind = (RecordingApp) pane.openApplication("chart", "Behind");
+            RecordingTablet behind = (RecordingTablet) pane.openTablet("chart", "Behind");
             pane.getSelectionModel().select(shown.getTab());
             assertThat(shown.deliveries).last().isEqualTo(true);
             assertThat(behind.deliveries).last().isEqualTo(false);

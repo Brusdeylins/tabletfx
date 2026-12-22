@@ -8,26 +8,20 @@ package info.brusdeylins.tabletfx;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import javafx.application.Platform;
 
 
 /**
- * Starts the JavaFX toolkit once for tests that need to CONSTRUCT controls, and runs test bodies on its thread.
- *
- * <p>
- * Most of this project's UI logic is deliberately testable without a toolkit —
- * pure functions over data, with the scene graph built elsewhere. A few pieces
- * cannot be: a control factory has to make real controls to be worth testing at
- * all. Those get this, and nothing else: no stage, no scene, no window.
+ * Starts the JavaFX toolkit once for tests that need real controls or windows, and runs test bodies on its thread.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 public final class JavaFxTestSupport
 {
-    private static final AtomicBoolean STARTED = new AtomicBoolean();
+    /* Guarded by the class lock startToolkit() holds */
+    private static boolean started;
 
 
     private JavaFxTestSupport()
@@ -39,10 +33,12 @@ public final class JavaFxTestSupport
      * Idempotent, and tolerant of a toolkit another test already started —
      * {@code Platform.startup} throws rather than answering that question.
      */
-    public static void startToolkit()
+    public static synchronized void startToolkit()
     {
-        if (STARTED.compareAndSet(false, true))
+        if (!started) {
             start();
+            started = true;
+        }
         /*
          * The default implicit exit tears the whole platform down when the LAST
          * window closes — so one test that shows a dialog and closes it again
@@ -56,10 +52,18 @@ public final class JavaFxTestSupport
 
     /**
      * Runs {@code body} on the FX thread, waits for it and hands back its result. What the body threw is rethrown
-     * as is when unchecked and wrapped in an {@link AssertionError} when checked.
+     * as is when unchecked and wrapped in an {@link AssertionError} when checked. On the FX thread it runs at once.
      */
     public static <T> T onFx(Callable<T> body)
     {
+        if (Platform.isFxApplicationThread())
+            try {
+                return body.call();
+            } catch (RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
         AtomicReference<T> result = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>();
         CountDownLatch done = new CountDownLatch(1);

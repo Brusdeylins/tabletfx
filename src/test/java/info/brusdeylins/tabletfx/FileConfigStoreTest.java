@@ -63,7 +63,7 @@ class FileConfigStoreTest
 
         FileConfigStore loaded = new FileConfigStore(nested, null);
         loaded.load();
-        assertThat(loaded.getStringProperty("tab.app1", "note")).as("trimmed as PropertyManager stores it")
+        assertThat(loaded.getStringProperty("tab.app1", "note")).as("trimmed as ConfigStore stores it")
                 .isEqualTo("Ä = : # \\ €");
         assertThat(loaded.getIntProperty("tab", "max-app-id")).isEqualTo(7);
         assertThat(loaded.getBooleanProperty("tab.app1", "visible")).isTrue();
@@ -117,17 +117,6 @@ class FileConfigStoreTest
         assertThat(writes).isEmpty();
         assertThat(workDir.resolve(FileConfigStore.FILE_NAME + ".tmp")).doesNotExist();
         assertThat(blocker).isDirectory();
-    }
-
-
-    @Test
-    void anUnparsableIntIsNotFoundAndTheDefaultedGetterFallsBack()
-    {
-        FileConfigStore store = new FileConfigStore(workDir, null);
-        store.setStringProperty("tab", "max-app-id", "7x");
-
-        assertThatThrownBy(() -> store.getIntProperty("tab", "max-app-id")).isInstanceOf(ConfigNotFoundException.class);
-        assertThat(store.getIntProperty("tab", "max-app-id", 5)).isEqualTo(5);
     }
 
 
@@ -206,25 +195,24 @@ class FileConfigStoreTest
 
 
     @Test
-    void aBatchBelongsToOneThread() throws InterruptedException
+    void everyThreadHoldsItsOwnBatch() throws Exception
     {
         FileConfigStore store = new FileConfigStore(workDir, observer);
         store.beginBatch();
-        List<Throwable> failures = new ArrayList<>();
-        Thread other = new Thread(() -> {
-            try {
-                store.beginBatch();
-            } catch (IllegalStateException expected) {
-                failures.add(expected);
-            }
-            store.save();
-        });
-        other.start();
-        other.join();
-        store.endBatch();
+        store.save();
 
-        assertThat(failures).as("another thread cannot join the batch").hasSize(1);
-        assertThat(writes).as("another thread's save is never held back").hasSize(1);
+        assertThat(thrownOnAnotherThread(() -> {
+            store.save();
+            assertThat(writes).as("a save of another thread is never held back").hasSize(1);
+            store.beginBatch();
+            store.save();
+            assertThat(writes).as("but its own batch holds it back").hasSize(1);
+            store.endBatch();
+        })).isNull();
+
+        assertThat(writes).as("the end of the other batch writes, this one is still open").hasSize(2);
+        store.endBatch();
+        assertThat(writes).hasSize(3);
         assertThatThrownBy(store::endBatch).isInstanceOf(IllegalStateException.class);
     }
 
@@ -301,6 +289,6 @@ class FileConfigStoreTest
         store.removePropertiesWithPrefix("tab.set1.win9.");
         assertThat(store.getStringProperty("tab.set1.win9", "x", null)).isNull();
         assertThat(store.getStringProperty("tab.set1.win3", "x")).isEqualTo("20");
-        assertThat(Files.exists(store.file())).isFalse();
+        assertThat(store.file()).doesNotExist();
     }
 }

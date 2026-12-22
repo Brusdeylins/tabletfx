@@ -21,12 +21,12 @@ import org.junit.jupiter.api.Test;
 
 /**
  * A display change confirmed off the FX thread, in a group of a primary and a secondary window: the group
- * handles it once and on the FX thread — an app configured for the new display is told its new display exactly
+ * handles it once and on the FX thread — a tablet configured for the new display is told its new display exactly
  * once, in the primary window and in the secondary one (a listener per window would tell the secondary window's
- * app several times), and the app without a configuration moves into win1 exactly once.
+ * tablet several times), and the tablet without a configuration moves into win1 exactly once.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class DisplayChangeRestorerTest
 {
@@ -35,13 +35,13 @@ class DisplayChangeRestorerTest
     private static final String NEW_HASH = "display-change-restorer-test";
 
 
-    /* One display and window assignment an app was told, and whether it was told on the FX thread. */
+    /* One display and window assignment a tablet was told, and whether it was told on the FX thread. */
     private record Assignment(String displayId, String windowId, boolean onFx) {
     }
 
 
-    /* An app recording every display and window assignment. */
-    private static final class RecordingApp extends AbstractTablet
+    /* A tablet recording every display and window assignment. */
+    private static final class RecordingTablet extends AbstractTablet
     {
         private final List<Assignment> assignments = new CopyOnWriteArrayList<>();
 
@@ -59,39 +59,21 @@ class DisplayChangeRestorerTest
         {
             tab.setContent(new Label("content"));
         }
-
-
-        @Override
-        public void onInit()
-        {
-        }
-
-
-        @Override
-        public void onDeinit(boolean appGettingDestroyed)
-        {
-        }
-
-
-        @Override
-        public void onDisplayChange()
-        {
-        }
     }
 
 
     private static final TabletFactory FACTORY = new TabletFactory() {
         @Override
-        public Tablet createApplicationInstance(String applicationType)
+        public Tablet createTablet(String type)
         {
-            return new RecordingApp();
+            return new RecordingTablet();
         }
 
 
         @Override
-        public Node createApplicationIcon(String applicationType)
+        public Node createIcon(String type)
         {
-            return new Label(applicationType);
+            return new Label(type);
         }
     };
 
@@ -103,9 +85,9 @@ class DisplayChangeRestorerTest
     }
 
 
-    private static long tabsOf(TabletPane pane, Tablet app)
+    private static long tabsOf(TabletPane pane, Tablet tablet)
     {
-        return onFx(() -> pane.getTabs().stream().filter((tab) -> tab.getUserData() == app).count());
+        return onFx(() -> pane.getTabs().stream().filter((tab) -> tab.getUserData() == tablet).count());
     }
 
 
@@ -116,15 +98,15 @@ class DisplayChangeRestorerTest
         TabletPane primary = onFx(() -> new TabletPane(
                 new TabletEnvironment("test", Color.BLACK, props, FACTORY, null, null, null, null)));
         TabletPane secondary = onFx(() -> primary.newSecondaryPane("win2"));
-        LayoutStore appProps = primary.getAppPropertyManager();
+        LayoutStore layout = primary.getLayoutStore();
         try {
-            // A known display setup: a new one would take every existing app into its win1 when first seen
-            String newDisplayId = onFx(() -> "set" + appProps.getDisplayIdForHash(NEW_HASH));
-            RecordingApp configured = onFx(() -> (RecordingApp) primary.openApplication("chart", "configured"));
-            RecordingApp kept = onFx(() -> (RecordingApp) secondary.openApplication("chart", "kept"));
-            RecordingApp unconfigured = onFx(() -> (RecordingApp) secondary.openApplication("chart", "unconfigured"));
-            onFx(() -> appProps.addApplicationID(newDisplayId, "win1", configured.getApplicationId()));
-            onFx(() -> appProps.addApplicationID(newDisplayId, "win2", kept.getApplicationId()));
+            // A known display setup: a new one would take every existing tablet into its win1 when first seen
+            String newDisplayId = onFx(() -> "set" + layout.getDisplayIdForHash(NEW_HASH));
+            RecordingTablet configured = onFx(() -> (RecordingTablet) primary.openTablet("chart", "configured"));
+            RecordingTablet kept = onFx(() -> (RecordingTablet) secondary.openTablet("chart", "kept"));
+            RecordingTablet unconfigured = onFx(() -> (RecordingTablet) secondary.openTablet("chart", "unconfigured"));
+            onFx(() -> layout.addTabletID(newDisplayId, "win1", configured.getId()));
+            onFx(() -> layout.addTabletID(newDisplayId, "win2", kept.getId()));
             configured.assignments.clear();
             kept.assignments.clear();
             unconfigured.assignments.clear();
@@ -150,8 +132,8 @@ class DisplayChangeRestorerTest
             assertThat(tabsOf(primary, unconfigured)).isEqualTo(1);
             assertThat(tabsOf(secondary, unconfigured)).isZero();
             assertThat(tabsOf(secondary, kept)).isEqualTo(1);
-            assertThat(onFx(() -> appProps.getApplicationIDs(newDisplayId, "win1")))
-                    .containsOnlyOnce(unconfigured.getApplicationId());
+            assertThat(onFx(() -> layout.getTabletIDs(newDisplayId, "win1")))
+                    .containsOnlyOnce(unconfigured.getId());
         } finally {
             // Off the FX thread: the shutdown waits for the DisplayMonitor thread to end
             primary.getSupport().shutdown();

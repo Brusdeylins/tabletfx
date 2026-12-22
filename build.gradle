@@ -14,7 +14,7 @@ plugins {
     id 'com.vanniktech.maven.publish' version '0.37.0'
 }
 
-version = '0.1.0'
+version = '0.9.0'
 group = 'info.brusdeylins'
 
 repositories {
@@ -32,11 +32,6 @@ def aarch64 = System.getProperty('os.arch') == 'aarch64'
 def javafxPlatform = (os.contains('mac') ? 'mac' : os.contains('win') ? 'win' : 'linux') + (aarch64 ? '-aarch64' : '')
 
 dependencies {
-    // The plus tab's icon (MaterialDesignP.PLUS_CIRCLE_OUTLINE)
-    implementation 'org.kordamp.ikonli:ikonli-javafx:12.4.0'
-    implementation 'org.kordamp.ikonli:ikonli-materialdesign2-pack:12.4.0'
-    implementation 'org.apache.logging.log4j:log4j-api:2.24.3'
-
     [ 'javafx-base', 'javafx-graphics', 'javafx-controls', 'javafx-fxml' ].each { String module ->
         def coordinate = "org.openjfx:${module}:${javafxVersion}:${javafxPlatform}"
         compileOnly coordinate
@@ -50,11 +45,6 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
     testImplementation 'org.assertj:assertj-core:3.27.7'
     testImplementation 'com.tngtech.archunit:archunit-junit5:1.4.2'
-}
-
-// The fixtures (an in-memory ConfigStore, a plain Tablet, the FX toolkit starter) compile against JavaFX
-configurations {
-    testFixturesImplementation.extendsFrom implementation
 }
 
 // Every test task gets its own user.home, so no test reads or writes the real home of the developer

@@ -38,14 +38,14 @@ class TabletRegistryTest
     {
         Node icon = new Group();
         TabletRegistry registry = new TabletRegistry();
-        registry.register("plain", PlainTabApp::new, () -> icon);
+        registry.register("plain", PlainTablet::new, () -> icon);
 
-        Tablet first = registry.createApplicationInstance("plain");
-        Tablet second = registry.createApplicationInstance("plain");
+        Tablet first = registry.createTablet("plain");
+        Tablet second = registry.createTablet("plain");
 
-        assertThat(first).isInstanceOf(PlainTabApp.class);
-        assertThat(second).isInstanceOf(PlainTabApp.class).isNotSameAs(first);
-        assertThat(registry.createApplicationIcon("plain")).isSameAs(icon);
+        assertThat(first).isInstanceOf(PlainTablet.class);
+        assertThat(second).isInstanceOf(PlainTablet.class).isNotSameAs(first);
+        assertThat(registry.createIcon("plain")).isSameAs(icon);
         assertThat(registry.isRegistered("plain")).isTrue();
     }
 
@@ -55,14 +55,14 @@ class TabletRegistryTest
     {
         AtomicBoolean slots = new AtomicBoolean(false);
         TabletRegistry registry = new TabletRegistry();
-        registry.register("bounded", PlainTabApp::new, () -> null, slots::get);
-        registry.register("free", PlainTabApp::new, () -> null);
+        registry.register("bounded", PlainTablet::new, () -> null, slots::get);
+        registry.register("free", PlainTablet::new, () -> null);
 
         assertThat(registry.isAvailable("bounded")).isFalse();
         slots.set(true);
         assertThat(registry.isAvailable("bounded")).isTrue();
         assertThat(registry.isAvailable("free")).isTrue();
-        assertThat(registry.createApplicationIcon("free")).isNull();
+        assertThat(registry.createIcon("free")).isNull();
     }
 
 
@@ -70,15 +70,15 @@ class TabletRegistryTest
     void typesKeepRegistrationOrderAndAreUnmodifiable()
     {
         TabletRegistry registry = new TabletRegistry();
-        registry.register("c", PlainTabApp::new, () -> null);
-        registry.register("a", PlainTabApp::new, () -> null);
-        registry.register("b", PlainTabApp::new, () -> null);
+        registry.register("c", PlainTablet::new, () -> null);
+        registry.register("a", PlainTablet::new, () -> null);
+        registry.register("b", PlainTablet::new, () -> null);
 
         List<String> types = registry.types();
 
         assertThat(types).containsExactly("c", "a", "b");
         assertThatThrownBy(() -> types.add("d")).isInstanceOf(UnsupportedOperationException.class);
-        registry.register("d", PlainTabApp::new, () -> null);
+        registry.register("d", PlainTablet::new, () -> null);
         assertThat(types).containsExactly("c", "a", "b");
     }
 
@@ -87,10 +87,10 @@ class TabletRegistryTest
     void unknownTypeAnswersNullAndFalse()
     {
         TabletRegistry registry = new TabletRegistry();
-        registry.register("plain", PlainTabApp::new, Group::new);
+        registry.register("plain", PlainTablet::new, Group::new);
 
-        assertThat(registry.createApplicationInstance("other")).isNull();
-        assertThat(registry.createApplicationIcon("other")).isNull();
+        assertThat(registry.createTablet("other")).isNull();
+        assertThat(registry.createIcon("other")).isNull();
         assertThat(registry.isRegistered("other")).isFalse();
         assertThat(registry.isAvailable("other")).isFalse();
     }
@@ -100,9 +100,9 @@ class TabletRegistryTest
     void secondRegistrationOfATypeIsRefused()
     {
         TabletRegistry registry = new TabletRegistry();
-        registry.register("plain", PlainTabApp::new, () -> null);
+        registry.register("plain", PlainTablet::new, () -> null);
 
-        assertThatThrownBy(() -> registry.register("plain", PlainTabApp::new, () -> null, () -> false))
+        assertThatThrownBy(() -> registry.register("plain", PlainTablet::new, () -> null, () -> false))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(registry.types()).containsExactly("plain");
         assertThat(registry.isAvailable("plain")).isTrue();

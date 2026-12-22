@@ -5,14 +5,14 @@
  */
 package info.brusdeylins.tabletfx;
 
-import java.lang.invoke.MethodHandles;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
-import java.util.Formatter;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
@@ -25,8 +25,6 @@ import javafx.geometry.Rectangle2D;
 import javafx.scene.control.Tab;
 import javafx.scene.input.DataFormat;
 import javafx.stage.Screen;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 /**
  * The DisplaySupport holds the state of one window group — the TabletPanes of a primary
@@ -44,11 +42,11 @@ import org.apache.logging.log4j.Logger;
  * @see TabletPane
  * @author Matthias Brusdeylins
  */
-public class DisplaySupport
+class DisplaySupport
 {
 
     // Logger
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(DisplaySupport.class.getName());
 
     // The TabPane where the tab was dragged from.
     private TabletPane sourceTabPane = null;
@@ -60,8 +58,8 @@ public class DisplaySupport
     private static final AtomicLong idGenerator = new AtomicLong();
     private final String draggingID = "DisplaySupport-" + idGenerator.incrementAndGet();
 
-    // thr custom data format
-    DataFormat format = new DataFormat("text/" + draggingID);
+    // The custom data format
+    private final DataFormat format = new DataFormat("text/" + draggingID);
 
     // The windows of this group: the primary one first, then the secondary ones in opening order
     private final CopyOnWriteArrayList<TabletPane> windows = new CopyOnWriteArrayList<>();
@@ -76,22 +74,29 @@ public class DisplaySupport
     private volatile String lastDisplaySetupHash = null;
 
     // Cached monitor snapshot with its hash, refreshed on the FX thread by a Screen listener so the
-    // background DisplayMonitor never reads the FX-thread-only Screen list directly (P20), and the
+    // background DisplayMonitor never reads the FX-thread-only Screen list directly, and the
     // window listeners compare hashes at drag rate without hashing. One field, so both stay paired.
     private volatile DisplaySnapshot cachedDisplaySetup;
 
     // The Screen listener refreshing the cached snapshot, kept so shutdown() can remove it from the static list
-    private final ListChangeListener<Screen> screenListener = change -> cachedDisplaySetup = snapshotDisplaySetup();
+    private final ListChangeListener<Screen> screenListener = change -> displaySetupChanged(snapshotDisplaySetup());
+
+    // Set by a change of the screens and cleared once it is confirmed: a return to the setup in use is noticed even
+    // when the DisplayMonitor saw nothing of the setup in between
+    private volatile boolean displaysMoved = false;
 
     // Set by shutdown(), so a Screen listener registration still queued then never attaches the listener
     private volatile boolean shutDown = false;
 
     /* A monitor list and its hash, taken together. */
-    private record DisplaySnapshot(List<DisplayInfo> setup, String hash) {
+    record DisplaySnapshot(List<DisplayInfo> setup, String hash) {
     }
 
     // Display change listeners
-    private final List<DisplayChangeListener> displayChangeListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<DisplayChangeListener> displayChangeListeners = new CopyOnWriteArrayList<>();
+
+    // Brings the windows back once the displays returned to the setup in use — the primary window sets it
+    private volatile Runnable returnWindows = this::unfreezeConfiguration;
 
     // Periodic display monitoring
     private final ScheduledExecutorService displayMonitor = Executors.newSingleThreadScheduledExecutor(
@@ -115,6 +120,9 @@ public class DisplaySupport
     // Set once the group exits, never reset: closing windows write their exit snapshots, nothing else is saved
     private volatile boolean exiting = false;
 
+    // The host kept the primary window open against a close request, until the event that asked for it ended
+    private boolean closeVetoed = false;
+
     // The writer of this group's window placements — one per group, so groups never write each other's store
     private final ConfigurationPersistenceManager persistence = new ConfigurationPersistenceManager(
             ConfigurationPersistenceManager.FLUSH_TIMEOUT_MS);
@@ -128,69 +136,28 @@ public class DisplaySupport
     /**
      * The monitor information of a connected monitor.
      */
-    public static class DisplayInfo
-    {
-        public final String id;
-        public final int width, height;
-
-        public DisplayInfo(String id, int width, int height)
-        {
-            this.id = id;
-            this.width = width;
-            this.height = height;
-        }
-
-
-        @Override
-        public String toString()
-        {
-            return id + " [" + width + "×" + height + "]";
-        }
+    record DisplayInfo(String id, int width, int height) {
     }
 
     /** Constructs a new DisplaySupport. */
     public DisplaySupport()
     {
         // Compute the initial monitor snapshot once, then keep it fresh via an FX-thread Screen
-        // listener so the background DisplayMonitor reads only the cached snapshot (P20).
+        // listener so the background DisplayMonitor reads only the cached snapshot.
         cachedDisplaySetup = snapshotDisplaySetup();
         startDisplaySetupCaching();
 
         // initial display setup hash
-        updateDisplayHash();
+        lastDisplaySetupHash = getLiveDisplaySetupHash();
 
         // Start periodic display monitoring
         startDisplayMonitoring();
     }
 
 
-    /** Updates the display setup hash. Call if the display setup has changed. */
-    public void updateDisplayHash()
-    {
-        // update the display setup hash
-        lastDisplaySetupHash = getLiveDisplaySetupHash();
-    }
-
-
     /**
-     * Get the list of monitors.
-     *
-     * <p>
-     * It returns a list of {@link DisplayInfo} objects for each connected monitor.
-     *
-     * @return the list of monitors
-     */
-    public List<DisplayInfo> getDisplaySetup()
-    {
-        // Return the cached snapshot maintained by the FX-thread Screen listener — the background
-        // DisplayMonitor must not read the FX-thread-only Screen list directly (P20).
-        return cachedDisplaySetup.setup();
-    }
-
-
-    /**
-     * The hash of the monitors connected now — {@link #getDisplaySetupHash} of {@link #getDisplaySetup()},
-     * cached with it. Unlike {@link #getLastDisplaySetupHash()}, it changes as soon as a monitor change
+     * The hash of the monitors connected now, from the cached snapshot.
+     * Unlike {@link #getLastDisplaySetupHash()}, it changes as soon as a monitor change
      * arrives, before the change is confirmed.
      *
      * @return the hash of the current display setup
@@ -198,6 +165,22 @@ public class DisplaySupport
     public String getLiveDisplaySetupHash()
     {
         return cachedDisplaySetup.hash();
+    }
+
+
+    /**
+     * Takes over the monitors connected now. A change freezes the configuration at once: the system moves the windows
+     * before the {@code DisplayMonitor} looks the next time. FX thread only.
+     *
+     * @param snapshot the monitors and their hash
+     */
+    void displaySetupChanged(DisplaySnapshot snapshot)
+    {
+        if (!snapshot.hash().equals(lastDisplaySetupHash)) {
+            displaysMoved = true;
+            freezeConfiguration();
+        }
+        cachedDisplaySetup = snapshot;
     }
 
 
@@ -226,15 +209,15 @@ public class DisplaySupport
             list.add(new DisplayInfo(id, (int) b.getWidth(), (int) b.getHeight()));
         }
         // sort the ids of the monitors to have a consistent order for a hash value
-        Collections.sort(list, Comparator.comparing(mi -> mi.id));
+        list.sort(Comparator.comparing(DisplayInfo::id));
         return list;
     }
 
 
     /**
      * Register an FX-thread listener on the {@link Screen} list that refreshes the cached monitor
-     * snapshot on every change, so {@link #getDisplaySetup()} can serve the background monitor thread
-     * without an off-thread {@code Screen} read (P20).
+     * snapshot on every change, so {@link #getLiveDisplaySetupHash()} can serve the background monitor thread
+     * without an off-thread {@code Screen} read.
      */
     private void startDisplaySetupCaching()
     {
@@ -263,21 +246,15 @@ public class DisplaySupport
      */
     public String getDisplaySetupHash(List<DisplayInfo> monitors)
     {
-        // Baue einen deterministischen String
+        // A deterministic string
         StringBuilder sb = new StringBuilder();
         for (DisplayInfo mi : monitors) {
-            sb.append(mi.id).append(':').append(mi.width).append('x').append(mi.height).append(';');
+            sb.append(mi.id()).append(':').append(mi.width()).append('x').append(mi.height()).append(';');
         }
         try {
-            MessageDigest md = MessageDigest.getInstance("MD5"); // MessageDigest.getInstance("SHA-256");
+            MessageDigest md = MessageDigest.getInstance("MD5");
             byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
-            // nach hex wandeln
-            try (Formatter fmt = new Formatter()) {
-                for (byte b : digest) {
-                    fmt.format("%02x", b);
-                }
-                return fmt.toString();
-            }
+            return HexFormat.of().formatHex(digest);
 
         } catch (NoSuchAlgorithmException e) {
             throw new RuntimeException("MD5 not available", e);
@@ -326,7 +303,7 @@ public class DisplaySupport
             String newHash = getLiveDisplaySetupHash();
 
             if (!newHash.equals(oldHash)) {
-                long currentTime = System.currentTimeMillis();
+                long currentTime = System.nanoTime();
 
                 // Check if this is a new change or continuation of pending change
                 if (pendingDisplayHash == null || !pendingDisplayHash.equals(newHash)) {
@@ -339,47 +316,92 @@ public class DisplaySupport
                 }
 
                 // Check if enough time has passed to confirm the change
-                if (currentTime - displayChangeDetectedTime >= DISPLAY_CHANGE_CONFIRMATION_DELAY_MS) {
-                    lastDisplaySetupHash = newHash;
+                if (currentTime - displayChangeDetectedTime >= TimeUnit.MILLISECONDS
+                        .toNanos(DISPLAY_CHANGE_CONFIRMATION_DELAY_MS)) {
                     pendingDisplayHash = null;
                     displayChangeDetectedTime = 0;
-
-                    // Notify all listeners about confirmed display change
-                    notifyDisplayChange(oldHash, newHash);
+                    confirmDisplayChange(oldHash, newHash);
                 }
 
             } else {
-                // Hash returned to original or another stable state - reset pending change
-                if (pendingDisplayHash != null) {
+                // Hash returned to original: the listener puts the windows back, then unfreezes
+                if (pendingDisplayHash != null || displaysMoved) {
                     pendingDisplayHash = null;
                     displayChangeDetectedTime = 0;
-                    configurationFrozen = false; // Unfreeze configuration
+                    displaysBack();
                 }
             }
         } catch (Exception e) {
-            log.error("Error during display monitoring check", e);
+            log.log(Level.ERROR, "Error during display monitoring check", e);
         }
     }
 
 
     /**
-     * Delivers a confirmed display change to every listener on the FX thread, which owns the windows the
-     * listeners restore — the change is confirmed on the {@code DisplayMonitor} thread.
+     * Takes {@code newHash} as the display setup in use and notifies all listeners — in one step on the FX thread: a
+     * restoration ending in between would save the windows of the old setup under the new one.
+     *
+     * @param oldHash the previous display setup hash
+     * @param newHash the new display setup hash
+     */
+    void confirmDisplayChange(String oldHash, String newHash)
+    {
+        Platform.runLater(() -> {
+            // confirmed twice while the FX thread was busy
+            if (newHash.equals(lastDisplaySetupHash))
+                return;
+            displaysMoved = false;
+            lastDisplaySetupHash = newHash;
+            tellListeners(oldHash, newHash);
+        });
+    }
+
+
+    /**
+     * Tells every listener of a display change on the FX thread, without taking the new setup into use as
+     * {@link #confirmDisplayChange} does — package-private test seam.
      *
      * @param oldHash the previous display setup hash
      * @param newHash the new display setup hash
      */
     void notifyDisplayChange(String oldHash, String newHash)
     {
-        Platform.runLater(() -> {
-            for (DisplayChangeListener listener : displayChangeListeners) {
-                try {
-                    listener.onDisplayConfigurationChanged(oldHash, newHash);
-                } catch (Exception e) {
-                    log.error("Error notifying display change listener", e);
-                }
+        Platform.runLater(() -> tellListeners(oldHash, newHash));
+    }
+
+
+    /* Tells every listener of the change; a failing one does not keep it from the others. FX thread only. */
+    private void tellListeners(String oldHash, String newHash)
+    {
+        for (DisplayChangeListener listener : displayChangeListeners) {
+            try {
+                listener.onDisplayConfigurationChanged(oldHash, newHash);
+            } catch (Exception e) {
+                log.log(Level.ERROR, "Error notifying display change listener", e);
             }
+        }
+    }
+
+
+    /**
+     * The displays are back in the setup in use before a change was confirmed: no listener hears it, but the system
+     * may have moved the windows meanwhile.
+     */
+    void displaysBack()
+    {
+        Platform.runLater(() -> {
+            // Cleared on the FX thread, which sets it: a change arriving meanwhile keeps its mark
+            if (getLiveDisplaySetupHash().equals(lastDisplaySetupHash))
+                displaysMoved = false;
+            returnWindows.run();
         });
+    }
+
+
+    /** Sets what brings the windows back to their place then and releases the configuration. */
+    void setReturnWindows(Runnable returnWindows)
+    {
+        this.returnWindows = returnWindows;
     }
 
 
@@ -390,9 +412,8 @@ public class DisplaySupport
      */
     public void addDisplayChangeListener(DisplayChangeListener listener)
     {
-        if (listener != null && !displayChangeListeners.contains(listener)) {
-            displayChangeListeners.add(listener);
-        }
+        if (listener != null)
+            displayChangeListeners.addIfAbsent(listener);
     }
 
 
@@ -403,17 +424,15 @@ public class DisplaySupport
      */
     public void removeDisplayChangeListener(DisplayChangeListener listener)
     {
-        if (listener != null && displayChangeListeners.contains(listener)) {
-            displayChangeListeners.remove(listener);
-        }
+        displayChangeListeners.remove(listener);
     }
 
 
     /**
      * Shutdown display monitoring, detach the Screen listener, end the placement writer, and cleanup resources.
-     * Blocks, bounded, until the monitor and the placement writer ended — the primary window calls it on the FX
-     * thread when its group is destroyed, after flushing the group's pending placements; a normal quit never
-     * calls it, the daemon threads end with the JVM.
+     * Blocks, bounded, until the monitor and the placement writer ended — the closed primary window calls it on the
+     * FX thread, after flushing the group's pending placements. An exit that comes first skips it: the daemon
+     * threads end with the JVM.
      */
     public void shutdown()
     {
@@ -477,7 +496,9 @@ public class DisplaySupport
      */
     void unfreezeConfiguration()
     {
-        configurationFrozen = false;
+        // The next change is under way already: its confirmation or its return releases the configuration
+        if (getLiveDisplaySetupHash().equals(lastDisplaySetupHash))
+            configurationFrozen = false;
     }
 
 
@@ -505,6 +526,32 @@ public class DisplaySupport
     boolean isExiting()
     {
         return exiting;
+    }
+
+
+    /**
+     * Notes that the host consumed a close request of the primary window. Cmd+Q asks every window of the
+     * application in one event, so the veto holds for the secondary windows asked behind it, too. FX thread only.
+     *
+     * @since 0.9.0
+     */
+    void vetoClose()
+    {
+        closeVetoed = true;
+        Platform.runLater(() -> closeVetoed = false);
+    }
+
+
+    /**
+     * Whether a secondary window asked to close now stays open — the primary one was kept open in the same event and
+     * the group does not exit.
+     *
+     * @return whether the close request is vetoed
+     * @since 0.9.0
+     */
+    boolean isCloseVetoed()
+    {
+        return closeVetoed && !exiting;
     }
 
 
@@ -579,7 +626,7 @@ public class DisplaySupport
      * The windows of this group: the primary one first, then every secondary one still open.
      *
      * @return a snapshot of the windows
-     * @since 0.5.5
+     * @since 0.1.0
      */
     List<TabletPane> windows()
     {
@@ -591,7 +638,7 @@ public class DisplaySupport
      * Adds a window to this group.
      *
      * @param window the window
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void addWindow(TabletPane window)
     {
@@ -603,7 +650,7 @@ public class DisplaySupport
      * Removes a window from this group — it is closing.
      *
      * @param window the window
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void removeWindow(TabletPane window)
     {
@@ -614,7 +661,7 @@ public class DisplaySupport
     /**
      * Starts the grace window of a display change: window placements are not saved while it lasts.
      *
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void markDisplayChange()
     {
@@ -625,7 +672,7 @@ public class DisplaySupport
     /**
      * Ends the grace window of a display change — its restoration is complete.
      *
-     * @since 0.5.5
+     * @since 0.1.0
      */
     void clearDisplayChange()
     {
@@ -637,7 +684,7 @@ public class DisplaySupport
      * Whether a display change started its restoration less than 15 s ago and it is not complete yet.
      *
      * @return whether window placements must not be saved now
-     * @since 0.5.5
+     * @since 0.1.0
      */
     boolean inDisplayChangeGrace()
     {

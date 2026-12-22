@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
  * before its queued listener registration.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class DisplaySupportTest
 {
@@ -165,6 +165,31 @@ class DisplaySupportTest
         for (int i = 0; i < 50 && reference.get() != null; i++) {
             System.gc();
             Thread.sleep(10);
+        }
+    }
+
+
+    /** Between the two, a restoration ending on the FX thread would save the old windows under the new setup. */
+    @Test
+    void aConfirmedSetupIsInUseOnlyWithTheListenersToldOfIt()
+    {
+        DisplaySupport support = onFx(() -> new DisplaySupport());
+        try {
+            String before = support.getLastDisplaySetupHash();
+            List<String> seen = new CopyOnWriteArrayList<>();
+            support.addDisplayChangeListener((oldHash, newHash) -> seen.add(support.getLastDisplaySetupHash()));
+
+            onFx(() -> {
+                support.confirmDisplayChange(before, "new-setup");
+                support.confirmDisplayChange(before, "new-setup");
+                assertThat(support.getLastDisplaySetupHash()).isEqualTo(before);
+            });
+            onFx(() -> {
+            });
+
+            assertThat(seen).containsExactly("new-setup");
+        } finally {
+            support.shutdown();
         }
     }
 }

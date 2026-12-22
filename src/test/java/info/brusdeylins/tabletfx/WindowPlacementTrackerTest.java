@@ -25,18 +25,21 @@ import org.junit.jupiter.api.Test;
  * is suspended, the configuration frozen or a display change in its grace window.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class WindowPlacementTrackerTest
 {
 
-    /* The serialized-write timeout of the managers built apart from the singleton. */
+    /* The serialized-write timeout of the managers built here, shorter than that of a window group. */
     private static final long TIMEOUT_MS = 300;
+
+    /* Bounds far left of and above every screen. */
+    private static final Rectangle2D OFF_SCREEN = new Rectangle2D(-100000, -100000, 640, 480);
 
 
     /* A tracker of win1 on a support of its own, writing through a manager of its own. */
     private record Fixture(
-            LayoutStore appProps,
+            LayoutStore layout,
             DisplaySupport support,
             ConfigurationPersistenceManager manager,
             WindowPlacementTracker tracker) {
@@ -52,11 +55,10 @@ class WindowPlacementTrackerTest
 
     private static Fixture fixture()
     {
-        LayoutStore appProps = new LayoutStore(
-                new InMemoryConfigStore());
+        LayoutStore layout = new LayoutStore(new InMemoryConfigStore());
         DisplaySupport support = onFx(DisplaySupport::new);
         ConfigurationPersistenceManager manager = new ConfigurationPersistenceManager(TIMEOUT_MS);
-        return new Fixture(appProps, support, manager, new WindowPlacementTracker("win1", appProps, support, manager));
+        return new Fixture(layout, support, manager, new WindowPlacementTracker("win1", layout, support, manager));
     }
 
 
@@ -101,7 +103,7 @@ class WindowPlacementTrackerTest
             fixture.manager().persistWindowConfigurationNow(
                     new ConfigurationPersistenceManager.WindowConfiguration(
                             "set1", "win1", new WindowPlacement(normal, true, false)),
-                    fixture.appProps());
+                    fixture.layout());
 
             List<String> changes = onFx(() -> {
                 Stage stage = new Stage();
@@ -117,10 +119,6 @@ class WindowPlacementTrackerTest
             dispose(fixture);
         }
     }
-
-
-    /* Bounds far left of and above every screen. */
-    private static final Rectangle2D OFF_SCREEN = new Rectangle2D(-100000, -100000, 640, 480);
 
 
     /* Whether {@code bounds} intersect one of the screens connected now. FX thread only. */
@@ -147,7 +145,8 @@ class WindowPlacementTrackerTest
                 stage.setY(OFF_SCREEN.getMinY());
                 stage.setWidth(OFF_SCREEN.getWidth());
                 stage.setHeight(OFF_SCREEN.getHeight());
-                fixture.tracker().reapply(stage, "set1");
+                fixture.tracker().reapply(stage, "set1", () -> {
+                });
                 return List.<Object>of(onAScreen(boundsOf(stage)), stage.getWidth(), stage.getHeight());
             });
 
@@ -166,18 +165,19 @@ class WindowPlacementTrackerTest
             fixture.manager().persistWindowConfigurationNow(
                     new ConfigurationPersistenceManager.WindowConfiguration(
                             "set1", "win1", new WindowPlacement(OFF_SCREEN, false, false)),
-                    fixture.appProps());
+                    fixture.layout());
 
             Rectangle2D reapplied = onFx(() -> {
                 Stage stage = new Stage();
-                fixture.tracker().reapply(stage, "set1");
+                fixture.tracker().reapply(stage, "set1", () -> {
+                });
                 return boundsOf(stage);
             });
 
             /* the shutdown drains the executor, so the correction written through it has landed */
             fixture.manager().shutdown();
             WindowPlacement persisted = ConfigurationPersistenceManager
-                    .readPlacement(fixture.appProps().getPropertyManager(), "set1", "win1");
+                    .readPlacement(fixture.layout().getConfigStore(), "set1", "win1");
 
             assertThat(onFx(() -> onAScreen(reapplied))).isTrue();
             assertThat(persisted).isEqualTo(new WindowPlacement(reapplied, false, false));
@@ -210,30 +210,34 @@ class WindowPlacementTrackerTest
 
 
     @Test
-    void anUnblockedSaveIsScheduled()
+    void aSaveIsScheduledUnlessSomethingHoldsItBack()
     {
         assertThat(scheduledAfter((fixture) -> {
-        })).isTrue();
+        })).as("nothing").isTrue();
+        assertThat(scheduledAfter((fixture) -> fixture.tracker().suspend(true))).as("suspended").isFalse();
+        assertThat(scheduledAfter((fixture) -> fixture.support().freezeConfiguration())).as("frozen").isFalse();
+        assertThat(scheduledAfter((fixture) -> fixture.support().markDisplayChange())).as("display change")
+                .isFalse();
     }
 
 
+    /** A tab opened amid the zoom animation: its bounds are not the ones the window returns to. */
     @Test
-    void noSaveIsScheduledWhileSuspended()
+    void aSaveWhileTheWindowStillMovesTakesNoPlacement()
     {
-        assertThat(scheduledAfter((fixture) -> fixture.tracker().suspend(true))).isFalse();
-    }
+        Fixture fixture = fixture();
+        try {
+            onFx(() -> {
+                Stage stage = new Stage();
+                fixture.tracker().attach(stage);
+                stage.setWidth(700);
+                fixture.tracker().saveSoon();
+            });
+            fixture.manager().flushPendingConfigurations(fixture.layout());
 
-
-    @Test
-    void noSaveIsScheduledWhileTheConfigurationIsFrozen()
-    {
-        assertThat(scheduledAfter((fixture) -> fixture.support().freezeConfiguration())).isFalse();
-    }
-
-
-    @Test
-    void noSaveIsScheduledInTheGraceWindowOfADisplayChange()
-    {
-        assertThat(scheduledAfter((fixture) -> fixture.support().markDisplayChange())).isFalse();
+            assertThat(fixture.layout().getConfigStore().toString()).doesNotContain("win1");
+        } finally {
+            dispose(fixture);
+        }
     }
 }

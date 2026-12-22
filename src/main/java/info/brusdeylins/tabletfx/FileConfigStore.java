@@ -5,28 +5,43 @@
  */
 package info.brusdeylins.tabletfx;
 
+import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.invoke.MethodHandles;
-import java.nio.channels.Channels;
+import java.io.StringReader;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryIteratorException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.ArrayList;
-import java.util.List;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * The default {@link ConfigStore}: the file {@value #FILE_NAME} in the working directory the host hands over, in
@@ -35,7 +50,8 @@ import org.apache.logging.log4j.Logger;
  *
  * <p>
  * Every save writes the whole file to a temporary file beside it and moves that onto it, serialized against
- * every other save of this store — a reader sees the old file or the new one, never a half-written one; the
+ * every other save of this store — a reader sees the old file or the new one, never a half-written one, also when a
+ * second instance of the application uses the file; the
  * {@link StartupObserver} hears of a write after that serialization is released. A batch
  * holds back the saves of its owner thread until its end, which writes once; a JVM ending inside a batch still
  * writes the held-back save from a shutdown hook. A failed write is logged, never thrown: the saves come from UI
@@ -52,10 +68,18 @@ public final class FileConfigStore implements ConfigStore
     /** The name of the file in the working directory. */
     public static final String FILE_NAME = "tabletfx.properties";
 
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(FileConfigStore.class.getName());
 
-    /* ONE temporary name, overwritten by the next save: a JVM ending mid-write leaves no growing litter */
+    /* A temporary name of this store's own: a second instance of the application may write at the same time */
     private static final String TEMP_SUFFIX = ".tmp";
+    private final String tempSuffix = "." + UUID.randomUUID() + TEMP_SUFFIX;
+
+    /* What a JVM ending mid-write left behind is removed once no running write can own it */
+    private static final Duration TEMP_STALE = Duration.ofHours(1);
+
+    /* How often and in which steps a move waits for another process to close the file — Windows locks an open one */
+    private static final int MOVE_TRIES = 5;
+    private static final long MOVE_PAUSE_MS = 30;
 
     /* The copy of a file load() could not read; an earlier one is never overwritten, the next gets a number */
     private static final String UNREADABLE_SUFFIX = ".unreadable";
@@ -66,15 +90,33 @@ public final class FileConfigStore implements ConfigStore
     private final Path file;
     private final StartupObserver observer;
     private final Properties prop = new Properties();
+    private boolean loaded;
 
     /* Set when an unreadable file could not be copied aside: no save may replace the only copy of it */
     private volatile boolean writeRefused;
 
-    /* The thread holding the batch, its nesting depth, a save it held back, the flush hook of an open batch */
-    private Thread batchOwner;
-    private int batchDepth;
-    private boolean batchOwed;
+    /* The open batches by the thread holding them, and the flush hook while there is one */
+    private final Map<Thread, Batch> batches = new HashMap<>();
     private Thread batchFlushHook;
+
+    /* The nesting depth of a batch and whether it held back a save. */
+    private static final class Batch
+    {
+        private int depth;
+        private boolean owed;
+    }
+
+    /**
+     * A store on the file {@value #FILE_NAME} in {@code workDir}, without an observer.
+     *
+     * @param workDir the working directory, created on the first save
+     * @since 0.9.0
+     */
+    public FileConfigStore(Path workDir)
+    {
+        this(workDir, StartupObserver.NONE);
+    }
+
 
     /**
      * A store on the file {@value #FILE_NAME} in {@code workDir}; nothing is read before {@link #load()}, nothing
@@ -104,21 +146,65 @@ public final class FileConfigStore implements ConfigStore
     }
 
 
+    /** Loads the file, once: a later call keeps the values in memory, which may not be saved yet. */
     @Override
-    public void load()
+    public synchronized void load()
     {
+        if (loaded)
+            return;
+        loaded = true;
+        this.removeStaleTemps();
         if (!Files.exists(file))
             return;
-        try (InputStream input = Files.newInputStream(file)) {
-            prop.load(input);
+        try (InputStream input = input(file)) {
+            prop.load(new StringReader(decoded(input.readAllBytes())));
         } catch (IOException | IllegalArgumentException e) {
             /*
-             * IllegalArgumentException: a malformed unicode escape. The set stays partial and the next save replaces
-             * the whole file, so the file is kept aside first.
+             * IllegalArgumentException: a malformed unicode escape. Half a layout is worse than none: its tabs would
+             * lose their types and its counters would hand out ids in use. The next save replaces the whole file, so
+             * the file is kept aside first.
              */
-            log.fatal("Error loading the TabletFX configuration: " + file, e);
+            log.log(Level.ERROR, "Error loading the TabletFX configuration: " + file, e);
+            prop.clear();
             if (!this.keepUnreadable())
                 writeRefused = true;
+        }
+    }
+
+
+    /* The store writes ASCII only; what an editor added is UTF-8, or else ISO 8859-1, the charset of the format. */
+    private static String decoded(byte[] bytes)
+    {
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            /* the byte order mark of a Windows editor is no part of the first key */
+            return text.startsWith("\uFEFF") ? text.substring(1) : text;
+        } catch (CharacterCodingException notUtf8) {
+            return new String(bytes, StandardCharsets.ISO_8859_1);
+        }
+    }
+
+
+    /* Removes the temporary files an ended JVM left behind, once they are older than TEMP_STALE. */
+    private void removeStaleTemps()
+    {
+        /* beside the file behind a link, as write() does */
+        Path directory;
+        try {
+            directory = (Files.exists(file) ? file.toRealPath() : file.toAbsolutePath()).getParent();
+        } catch (IOException e) {
+            log.log(Level.WARNING, "Could not look for old temporary configuration files of " + file, e);
+            return;
+        }
+        if (directory == null || !Files.isDirectory(directory))
+            return;
+        try (DirectoryStream<Path> temps = Files.newDirectoryStream(directory, FILE_NAME + "*" + TEMP_SUFFIX)) {
+            Instant stale = Instant.now().minus(TEMP_STALE);
+            for (Path temp : temps)
+                if (Files.getLastModifiedTime(temp, LinkOption.NOFOLLOW_LINKS).toInstant().isBefore(stale))
+                    Files.deleteIfExists(temp);
+        } catch (IOException | DirectoryIteratorException e) {
+            log.log(Level.WARNING, "Could not remove old temporary configuration files in " + directory, e);
         }
     }
 
@@ -135,7 +221,7 @@ public final class FileConfigStore implements ConfigStore
             try {
                 /* with its permissions: an owner-only file stays owner-only in its copy */
                 Files.copy(file, aside, StandardCopyOption.COPY_ATTRIBUTES);
-                log.warn("Kept the unreadable TabletFX configuration as {}", aside);
+                log.log(Level.WARNING, "Kept the unreadable TabletFX configuration as " + aside);
                 return true;
             } catch (FileAlreadyExistsException taken) {
                 aside = file.resolveSibling(name + "." + n);
@@ -143,7 +229,8 @@ public final class FileConfigStore implements ConfigStore
                 /* the file vanished since load(): nothing left that a save could replace */
                 return true;
             } catch (IOException e) {
-                log.fatal("Error copying the unreadable TabletFX configuration aside, no save replaces it", e);
+                log.log(Level.ERROR, "Error copying the unreadable TabletFX configuration aside, no save replaces it",
+                        e);
                 return false;
             }
         }
@@ -155,19 +242,48 @@ public final class FileConfigStore implements ConfigStore
     {
         long written;
         synchronized (this) {
-            if (Thread.currentThread() == batchOwner) {
-                batchOwed = true;
+            Batch batch = batches.get(Thread.currentThread());
+            if (batch != null) {
+                batch.owed = true;
                 return;
             }
             written = this.write();
         }
         /*
-         * the observer only once the lock is released — a foreign callback never runs under it. Called inline, not
-         * from a helper: below the observer stay only the entry points save / endBatch, which a host naming the
-         * writer from the stack tells apart from its caller.
+         * the observer only once the lock is released — a foreign callback never runs under it
          */
-        if (written != NOT_WRITTEN)
+        this.notifySaved(written);
+    }
+
+
+    /* An observer that fails must not fail the UI gesture that saved. */
+    private void notifySaved(long written)
+    {
+        if (written == NOT_WRITTEN)
+            return;
+        try {
             observer.configSaved(written);
+        } catch (RuntimeException e) {
+            log.log(Level.ERROR, "The startup observer failed on a save", e);
+        }
+    }
+
+
+    /* On disk through java.io: an NIO channel closes itself when its thread is interrupted. */
+    private static InputStream input(Path path) throws IOException
+    {
+        return path.getFileSystem() == FileSystems.getDefault()
+                ? new FileInputStream(path.toFile())
+                : Files.newInputStream(path);
+    }
+
+
+    /* The counterpart of input(): on disk through java.io, too. */
+    private static OutputStream output(Path path) throws IOException
+    {
+        return path.getFileSystem() == FileSystems.getDefault()
+                ? new FileOutputStream(path.toFile())
+                : Files.newOutputStream(path);
     }
 
 
@@ -181,46 +297,83 @@ public final class FileConfigStore implements ConfigStore
         if (writeRefused)
             return NOT_WRITTEN;
         Path temp = null;
+
         try {
             Path directory = file.getParent();
             /* one stat per save: createDirectories on an existing directory fails a mkdir and builds an exception */
             if (directory != null && !Files.isDirectory(directory))
                 Files.createDirectories(directory);
-            temp = file.resolveSibling(file.getFileName() + TEMP_SUFFIX);
+            Path target = this.linkTarget();
+            temp = target.resolveSibling(FILE_NAME + tempSuffix);
             Set<PosixFilePermission> permissions = this.currentPermissions();
+            /* created with the kept permissions, not open to others first; the owner has to write it, though */
+            FileAttribute<?>[] attributes = new FileAttribute<?>[0];
+            if (permissions != null) {
+                Set<PosixFilePermission> writable = EnumSet.of(PosixFilePermission.OWNER_WRITE);
+                writable.addAll(permissions);
+                attributes = new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(writable)};
+            }
+            ByteArrayOutputStream content = new ByteArrayOutputStream();
+            prop.store(content, null);
             /* a leftover temporary file is replaced, never written through: a link there would redirect the write */
             Files.deleteIfExists(temp);
-            /* created with the kept permissions, never with wider ones: an open handle survives a later chmod */
-            FileAttribute<?>[] attributes = permissions != null
-                    ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(permissions)}
-                    : new FileAttribute<?>[0];
-            try (OutputStream output = Channels.newOutputStream(Files.newByteChannel(temp,
-                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), attributes))) {
-                prop.store(output, null);
+            Files.createFile(temp, attributes);
+            try (OutputStream output = output(temp)) {
+                content.writeTo(output);
             }
             /* exactly the kept ones: the umask narrows the mode of a created file */
             if (permissions != null)
                 Files.setPosixFilePermissions(temp, permissions);
-            try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException notAtomic) {
-                /* still a whole-file replacement, never a truncate-in-place */
-                Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
+            /* the size only for a real observer, and before the move: a written file is never a failed save */
+            long size = observer != StartupObserver.NONE ? Files.size(temp) : 0;
+            replace(temp, target);
             temp = null;
-            /* the size only for a real observer; length() never throws, so a written file is never a failed save */
-            return observer != StartupObserver.NONE ? file.toFile().length() : 0;
+            return size;
         } catch (IOException e) {
-            log.fatal("Error saving the TabletFX configuration: " + file, e);
+            log.log(Level.ERROR, "Error saving the TabletFX configuration: " + file, e);
             return NOT_WRITTEN;
         } finally {
             if (temp != null)
                 try {
                     Files.deleteIfExists(temp);
-                } catch (IOException ignored) {
-                    log.warn("Left a temporary configuration file behind: {}", temp);
+                } catch (IOException e) {
+                    log.log(Level.WARNING, "Left a temporary configuration file behind: " + temp, e);
                 }
         }
+    }
+
+
+    /*
+     * The file to replace: a linked file stays linked, also while there is none behind the link yet. A link into a
+     * directory that is not there now, on an unmounted volume for example, fails the save.
+     */
+    private Path linkTarget() throws IOException
+    {
+        if (!Files.isSymbolicLink(file))
+            return file;
+        if (Files.exists(file))
+            return file.toRealPath();
+        return file.resolveSibling(Files.readSymbolicLink(file));
+    }
+
+
+    /* Moves the written file onto the target, waiting a moment for another process that has it open. */
+    private static void replace(Path temp, Path target) throws IOException
+    {
+        for (int tries = 1;; tries++)
+            try {
+                try {
+                    Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException notAtomic) {
+                    /* still a whole-file replacement, never a truncate-in-place */
+                    Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+                return;
+            } catch (AccessDeniedException inUse) {
+                if (tries == MOVE_TRIES)
+                    throw inUse;
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(MOVE_PAUSE_MS));
+            }
     }
 
 
@@ -245,11 +398,9 @@ public final class FileConfigStore implements ConfigStore
     @Override
     public synchronized void beginBatch()
     {
-        if (batchOwner != null && batchOwner != Thread.currentThread())
-            throw new IllegalStateException("config save batch is held by " + batchOwner.getName());
-        batchOwner = Thread.currentThread();
-        if (batchDepth++ == 0)
+        if (batches.isEmpty())
             this.armBatchFlush();
+        batches.computeIfAbsent(Thread.currentThread(), (thread) -> new Batch()).depth++;
     }
 
 
@@ -261,7 +412,7 @@ public final class FileConfigStore implements ConfigStore
             Runtime.getRuntime().addShutdownHook(hook);
             batchFlushHook = hook;
         } catch (IllegalStateException shuttingDown) {
-            log.debug("JVM is shutting down — no flush hook for the config save batch");
+            log.log(Level.DEBUG, "JVM is shutting down — no flush hook for the config save batch");
         }
     }
 
@@ -274,7 +425,7 @@ public final class FileConfigStore implements ConfigStore
         try {
             Runtime.getRuntime().removeShutdownHook(batchFlushHook);
         } catch (IllegalStateException shuttingDown) {
-            log.debug("JVM is shutting down — flush hook of the config save batch stays");
+            log.log(Level.DEBUG, "JVM is shutting down — flush hook of the config save batch stays");
         }
         batchFlushHook = null;
     }
@@ -285,14 +436,13 @@ public final class FileConfigStore implements ConfigStore
     {
         long written;
         synchronized (this) {
-            if (!batchOwed)
+            if (batches.values().stream().noneMatch((batch) -> batch.owed))
                 return;
-            batchOwed = false;
+            batches.values().forEach((batch) -> batch.owed = false);
             written = this.write();
         }
         /* outside the lock, as in save() */
-        if (written != NOT_WRITTEN)
-            observer.configSaved(written);
+        this.notifySaved(written);
     }
 
 
@@ -301,59 +451,20 @@ public final class FileConfigStore implements ConfigStore
     {
         long written;
         synchronized (this) {
-            if (batchOwner != Thread.currentThread())
+            Batch batch = batches.get(Thread.currentThread());
+            if (batch == null)
                 throw new IllegalStateException("endBatch() without beginBatch() on this thread");
-            if (--batchDepth > 0)
+            if (--batch.depth > 0)
                 return;
-            batchOwner = null;
-            this.disarmBatchFlush();
-            if (!batchOwed)
+            batches.remove(Thread.currentThread());
+            if (batches.isEmpty())
+                this.disarmBatchFlush();
+            if (!batch.owed)
                 return;
-            batchOwed = false;
             written = this.write();
         }
         /* outside the lock, as in save() */
-        if (written != NOT_WRITTEN)
-            observer.configSaved(written);
-    }
-
-
-    @Override
-    public String toJsonString()
-    {
-        StringBuilder sb = new StringBuilder();
-        sb.append("{\n");
-        for (String key : prop.stringPropertyNames())
-            sb.append("  \"").append(jsonEscaped(key)).append("\": \"").append(jsonEscaped(prop.getProperty(key)))
-                    .append("\",\n");
-        if (sb.length() > 2)
-            sb.setLength(sb.length() - 2);
-        sb.append("\n}");
-        return sb.toString();
-    }
-
-
-    /* The body of a JSON string (RFC 8259, section 7): quote, backslash and the control characters escaped. */
-    private static String jsonEscaped(String text)
-    {
-        StringBuilder sb = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> {
-                    if (c < 0x20)
-                        sb.append(String.format("\\u%04x", (int) c));
-                    else
-                        sb.append(c);
-                }
-            }
-        }
-        return sb.toString();
+        this.notifySaved(written);
     }
 
 
@@ -403,7 +514,7 @@ public final class FileConfigStore implements ConfigStore
     {
         String qualified = qualified(section, key);
         if (qualified == null) {
-            log.error("Section and key must not be null or empty");
+            log.log(Level.ERROR, "Section and key must not be null or empty");
             return;
         }
         prop.setProperty(qualified, value != null ? value.trim() : "");
@@ -415,7 +526,7 @@ public final class FileConfigStore implements ConfigStore
     {
         String qualified = qualified(section, key);
         if (qualified == null) {
-            log.error("Section and key must not be null or empty");
+            log.log(Level.ERROR, "Section and key must not be null or empty");
             return;
         }
         prop.remove(qualified);
@@ -426,7 +537,7 @@ public final class FileConfigStore implements ConfigStore
     public void removePropertiesWithPrefix(String prefix)
     {
         if (prefix == null || prefix.trim().isEmpty()) {
-            log.error("Prefix must not be null or empty");
+            log.log(Level.ERROR, "Prefix must not be null or empty");
             return;
         }
         prop.keySet().removeIf((k) -> k.toString().startsWith(prefix.trim()));
@@ -437,73 +548,17 @@ public final class FileConfigStore implements ConfigStore
     public void renamePropertiesWithPrefix(String oldPrefix, String newPrefix)
     {
         if (oldPrefix == null || newPrefix == null || oldPrefix.trim().isEmpty() || newPrefix.trim().isEmpty()) {
-            log.error("Old prefix and new prefix must not be null or empty");
+            log.log(Level.ERROR, "Old prefix and new prefix must not be null or empty");
             return;
         }
         String from = oldPrefix.trim();
         String to = newPrefix.trim();
 
-        /* collected first: renaming while iterating the table fails */
-        List<String> keys = new ArrayList<>();
+        /* all taken out first: a new key may be the old one of another property */
+        Map<String, Object> renamed = new HashMap<>();
         for (String key : prop.stringPropertyNames())
             if (key.startsWith(from))
-                keys.add(key);
-        for (String key : keys)
-            prop.setProperty(to + key.substring(from.length()), (String) prop.remove(key));
-    }
-
-
-    @Override
-    public int getIntProperty(String section, String key) throws ConfigNotFoundException
-    {
-        String value = getStringProperty(section, key);
-        try {
-            return Integer.parseInt(value.trim());
-        } catch (NumberFormatException e) {
-            throw new ConfigNotFoundException("Cannot parse integer value: " + value + " for " + section + "." + key);
-        }
-    }
-
-
-    @Override
-    public int getIntProperty(String section, String key, int defaultValue)
-    {
-        String value = lookup(section, key);
-        if (value == null)
-            return defaultValue;
-        try {
-            return Integer.parseInt(value.trim());
-        } catch (NumberFormatException e) {
-            return defaultValue;
-        }
-    }
-
-
-    @Override
-    public void setIntProperty(String section, String key, int value)
-    {
-        setStringProperty(section, key, Integer.toString(value));
-    }
-
-
-    @Override
-    public boolean getBooleanProperty(String section, String key) throws ConfigNotFoundException
-    {
-        return Boolean.parseBoolean(getStringProperty(section, key).trim());
-    }
-
-
-    @Override
-    public boolean getBooleanProperty(String section, String key, boolean defaultValue)
-    {
-        String value = lookup(section, key);
-        return value != null ? Boolean.parseBoolean(value.trim()) : defaultValue;
-    }
-
-
-    @Override
-    public void setBooleanProperty(String section, String key, boolean value)
-    {
-        setStringProperty(section, key, Boolean.toString(value));
+                renamed.put(to + key.substring(from.length()), prop.remove(key));
+        prop.putAll(renamed);
     }
 }

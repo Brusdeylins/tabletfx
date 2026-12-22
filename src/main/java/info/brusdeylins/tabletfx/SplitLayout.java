@@ -7,12 +7,14 @@ package info.brusdeylins.tabletfx;
 
 import info.brusdeylins.tabletfx.TabletConfig.Scope;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import javafx.animation.Animation;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.value.ChangeListener;
+import javafx.collections.ListChangeListener;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Node;
@@ -61,13 +63,16 @@ public final class SplitLayout
     private static final double HYSTERESIS = 0.05;
 
     /** The owning tablet's configuration — DISPLAY and CLASS scope. */
-    private final TabletConfig app;
+    private final TabletConfig tablet;
 
     /** Property key prefix, {@code .h.}/{@code .v.} per orientation appended. */
     private final String key;
 
     /** The split kept. */
     private final SplitPane split;
+
+    /** The number of items the divider positions belong to — with an item taken out, the dividers are others. */
+    private int installed;
 
     /** Divider positions without a stored value — the split without a side only. */
     private final double[] defaults;
@@ -105,6 +110,12 @@ public final class SplitLayout
     /** The height of {@link #knownWidth}'s layout pass. */
     private double knownHeight;
 
+    /** The items' own minima at the last layout pass — with others the skin moves the dividers, not the user. */
+    private List<Double> knownMinima;
+
+    /** True once the application changed the items: their dividers are new. */
+    private boolean itemsChanged;
+
     /** True while the after-layout check of a split size change waits on the FX queue. */
     private boolean afterLayoutQueued;
 
@@ -112,7 +123,7 @@ public final class SplitLayout
     /** Configures the layout of one split; {@link #install()} checks it and attaches. */
     public static final class Builder
     {
-        private final TabletConfig app;
+        private final TabletConfig tablet;
         private final String key;
         private final SplitPane split;
         private double[] defaults = new double[0];
@@ -124,9 +135,9 @@ public final class SplitLayout
         private double stackBelow;
 
 
-        private Builder(TabletConfig app, String key, SplitPane split)
+        private Builder(TabletConfig tablet, String key, SplitPane split)
         {
-            this.app = app;
+            this.tablet = tablet;
             this.key = key;
             this.split = split;
         }
@@ -201,7 +212,9 @@ public final class SplitLayout
 
 
         /**
-         * Checks the configuration, attaches to the split and applies the stored layout once.
+         * Checks the configuration, attaches to the split and applies the stored layout once. Divider positions belong
+         * to the items the split has now, or, with fewer than two, to those it is filled with next: while the
+         * application takes one of them out or adds a further one, a drag is not filed.
          *
          * @return the installed layout
          * @throws IllegalArgumentException unless {@code side} is one of exactly two items with {@code 0 < min <=
@@ -238,29 +251,30 @@ public final class SplitLayout
 
         int clamp(int px)
         {
-            return Math.max(min, Math.min(max, px));
+            return Math.clamp(px, min, max);
         }
     }
 
 
     /**
-     * Starts the layout of {@code split}, kept in the {@link Scope#DISPLAY} scope of {@code app}.
+     * Starts the layout of {@code split}, kept in the {@link Scope#DISPLAY} scope of {@code tablet}.
      *
-     * @param app   the configuration of the owning tablet
-     * @param key   property key prefix: {@code key.h.i}/{@code key.v.i} (divider {@code i}), {@code key.h.side}/
-     *                  {@code key.v.side} (side size), per orientation
-     * @param split the split to keep
+     * @param tablet the configuration of the owning tablet
+     * @param key    property key prefix: {@code key.h.i}/{@code key.v.i} (divider {@code i}), {@code key.h.side}/
+     *                   {@code key.v.side} (side size), per orientation
+     * @param split  the split to keep
      * @return the builder
      */
-    public static Builder forDisplay(TabletConfig app, String key, SplitPane split)
+    public static Builder forDisplay(TabletConfig tablet, String key, SplitPane split)
     {
-        return new Builder(app, key, split);
+        return new Builder(tablet, key, split);
     }
 
 
+    /** Places the side, attaches the listeners to the split and applies the stored layout. */
     private SplitLayout(Builder builder)
     {
-        this.app = builder.app;
+        this.tablet = builder.tablet;
         this.key = builder.key;
         this.split = builder.split;
         this.defaults = builder.defaults;
@@ -284,12 +298,31 @@ public final class SplitLayout
             bound();
             side.widthProperty().addListener(sideResized(true));
             side.heightProperty().addListener(sideResized(false));
-        } else
-            for (SplitPane.Divider d : split.getDividers())
-                d.positionProperty().addListener((obs, o, n) -> {
-                    if (userDrag())
-                        save.playFromStart();
-                });
+            /* a tab torn off keeps its hands off the dividers */
+            split.getProperties().put(SplitLayout.class, this);
+        } else {
+            ChangeListener<Number> moved = (obs, o, n) -> {
+                if (userDrag())
+                    save.playFromStart();
+            };
+            split.getDividers().forEach((d) -> d.positionProperty().addListener(moved));
+            split.getDividers().addListener((ListChangeListener<SplitPane.Divider>) change -> {
+                while (change.next()) {
+                    change.getRemoved().forEach((d) -> d.positionProperty().removeListener(moved));
+                    change.getAddedSubList().forEach((d) -> d.positionProperty().addListener(moved));
+                }
+            });
+        }
+        installed = split.getItems().size();
+        split.getItems().addListener((ListChangeListener<Node>) change -> {
+            /* until the next after-layout check, the dividers move with the items */
+            knownWidth = Double.NaN;
+            itemsChanged = true;
+            if (side == null)
+                save.stop();
+            queueAfterLayout();
+        });
+        knownMinima = minima();
         knownWidth = split.getWidth();
         knownHeight = split.getHeight();
         save.setOnFinished((e) -> {
@@ -313,7 +346,8 @@ public final class SplitLayout
 
     /**
      * Restores the stored layout of the current display — the class value, then the default where none is stored —
-     * and drops a drag still in its quiet period. Call again from {@code onDisplayChange()}.
+     * and drops a drag still in its quiet period. Call again from {@code onDisplayChange()}. A side the application
+     * took out of the split has nothing to restore until it is back.
      */
     public void apply()
     {
@@ -350,7 +384,27 @@ public final class SplitLayout
     {
         double width = split.getWidth();
         double height = split.getHeight();
-        return !applying && width > 0.0 && height > 0.0 && width == knownWidth && height == knownHeight;
+        if (applying || width <= 0.0 || height <= 0.0 || width != knownWidth || height != knownHeight)
+            return false;
+        if (minima().equals(knownMinima))
+            return true;
+        queueAfterLayout();
+        return false;
+    }
+
+
+    /* The minima along the split's axis of the items but the side, whose bounds are the layout's own. */
+    private List<Double> minima()
+    {
+        return split.getItems().stream().filter((item) -> item != side)
+                .map((item) -> horizontal() ? item.minWidth(-1) : item.minHeight(-1)).toList();
+    }
+
+
+    /** Whether the side is one of two items — the application may have collapsed it. */
+    private boolean sidePresent()
+    {
+        return split.getItems().size() == 2 && split.getItems().contains(side);
     }
 
 
@@ -358,7 +412,7 @@ public final class SplitLayout
     private ChangeListener<Number> sideResized(boolean width)
     {
         return (obs, o, n) -> {
-            if (width == horizontal() && userDrag()) {
+            if (width == horizontal() && sidePresent() && userDrag()) {
                 dragged = n.doubleValue();
                 save.playFromStart();
             }
@@ -376,8 +430,22 @@ public final class SplitLayout
             afterLayoutQueued = false;
             knownWidth = split.getWidth();
             knownHeight = split.getHeight();
-            if (!orient() && side != null && save.getStatus() != Animation.Status.RUNNING)
-                layoutSide();
+            knownMinima = minima();
+            if (installed < 2)
+                installed = split.getItems().size(); // installed first, filled now
+            boolean replaced = itemsChanged && split.getItems().size() == installed;
+            itemsChanged = false;
+            if (orient())
+                return;
+            if (side == null && replaced)
+                restore();
+            if (side != null && replaced && save.getStatus() == Animation.Status.RUNNING) {
+                /* dragged right before the side was taken out: filed now, or its new divider passes for a drag */
+                save.stop();
+                persist();
+            }
+            if (side != null && save.getStatus() != Animation.Status.RUNNING)
+                layoutSide(replaced);
         });
     }
 
@@ -453,8 +521,8 @@ public final class SplitLayout
     /* The stored value of this orientation: the tab's own, else its type's last drag, else null. */
     private String stored(String suffix)
     {
-        String value = app.getStringProperty(Scope.DISPLAY, key(suffix), null);
-        return value != null ? value : app.getStringProperty(Scope.CLASS, key(suffix), null);
+        String value = tablet.getStringProperty(Scope.DISPLAY, key(suffix), null);
+        return value != null ? value : tablet.getStringProperty(Scope.CLASS, key(suffix), null);
     }
 
 
@@ -472,7 +540,7 @@ public final class SplitLayout
         double[] positions = new double[n];
         for (int i = 0; i < n; i++) {
             double fallback = i < defaults.length ? defaults[i] : (double) (i + 1) / (n + 1);
-            positions[i] = Math.max(0.0, Math.min(1.0, parseFraction(stored(Integer.toString(i)), fallback)));
+            positions[i] = Math.clamp(parseFraction(stored(Integer.toString(i)), fallback), 0.0, 1.0);
         }
         applying = true;
         split.setDividerPositions(positions);
@@ -490,6 +558,15 @@ public final class SplitLayout
      */
     private void layoutSide()
     {
+        layoutSide(false);
+    }
+
+
+    /* {@code always}: the divider is new and the side still reports the size it had before it was taken out */
+    private void layoutSide(boolean always)
+    {
+        if (!sidePresent())
+            return;
         boolean horizontal = horizontal();
         Insets insets = split.getInsets();
         double inner = horizontal
@@ -497,12 +574,14 @@ public final class SplitLayout
                 : split.getHeight() - insets.getTop() - insets.getBottom();
         if (inner <= 0.0)
             return;
+        if (always)
+            split.applyCss(); // a divider without its CSS yet has no size
         double dividerSize = dividerSize();
         int index = split.getItems().indexOf(side);
         Node other = split.getItems().get(1 - index);
         double otherMin = horizontal ? other.minWidth(-1) : other.minHeight(-1);
         double px = Math.max(bounds().min(), Math.min(filed, inner - dividerSize - otherMin));
-        if (Math.abs((horizontal ? side.getWidth() : side.getHeight()) - px) < 0.5)
+        if (!always && Math.abs((horizontal ? side.getWidth() : side.getHeight()) - px) < 0.5)
             return; // the skin already kept it — no forced second layout per resize step
         applying = true;
         try {
@@ -542,6 +621,8 @@ public final class SplitLayout
             filed = px;
             current.put(key("side"), Integer.toString(px));
         } else {
+            if (split.getItems().size() != installed)
+                return;
             double[] positions = split.getDividerPositions();
             for (int i = 0; i < positions.length; i++)
                 current.put(key(Integer.toString(i)), Double.toString(positions[i]));
@@ -549,12 +630,13 @@ public final class SplitLayout
 
         /* a value equal to the tab's own one is no change; CLASS gets the whole vector, one a tab really had */
         Map<String, String> changed = new LinkedHashMap<>(current);
-        changed.entrySet().removeIf((e) -> e.getValue().equals(app.getStringProperty(Scope.DISPLAY, e.getKey(), null)));
+        changed.entrySet()
+                .removeIf((e) -> e.getValue().equals(tablet.getStringProperty(Scope.DISPLAY, e.getKey(), null)));
         if (changed.isEmpty())
             return;
-        app.inSaveBatch(() -> {
-            changed.forEach((k, v) -> app.setStringProperty(Scope.DISPLAY, k, v));
-            current.forEach((k, v) -> app.setStringProperty(Scope.CLASS, k, v));
+        tablet.inSaveBatch(() -> {
+            changed.forEach((k, v) -> tablet.setStringProperty(Scope.DISPLAY, k, v));
+            current.forEach((k, v) -> tablet.setStringProperty(Scope.CLASS, k, v));
         });
     }
 

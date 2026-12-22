@@ -5,7 +5,8 @@
  */
 package info.brusdeylins.tabletfx;
 
-import java.lang.invoke.MethodHandles;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
@@ -18,8 +19,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import javafx.geometry.Rectangle2D;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 /**
  * Manages buffered configuration persistence to prevent conflicts during OS reorganization events
@@ -31,7 +30,7 @@ class ConfigurationPersistenceManager
 {
 
     // Logger
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(ConfigurationPersistenceManager.class.getName());
 
     // Persistence executor — single-threaded; a save cancelled by the debounce leaves its queue at once
     private final ScheduledExecutorService persistenceExecutor;
@@ -61,37 +60,8 @@ class ConfigurationPersistenceManager
     // Max wait for a serialized write, and for the executor's termination before an inline one
     private final long flushTimeoutMs;
 
-    /** Window configuration data structure */
-    public static class WindowConfiguration
-    {
-        public final String windowId;
-        public final String displayId;
-        public final double x, y, width, height;
-        public final boolean maximized, fullscreen;
-        public final long timestamp;
-
-        /* The bounds are the placement's NORMAL bounds — a maximized or fullscreen window keeps them. */
-        WindowConfiguration(String displayId, String windowId, WindowPlacement placement)
-        {
-            this.windowId = windowId;
-            this.displayId = displayId;
-            this.x = placement.normal().getMinX();
-            this.y = placement.normal().getMinY();
-            this.width = placement.normal().getWidth();
-            this.height = placement.normal().getHeight();
-            this.maximized = placement.maximized();
-            this.fullscreen = placement.fullscreen();
-            this.timestamp = System.currentTimeMillis();
-        }
-
-
-        @Override
-        public String toString()
-        {
-            return String.format(
-                    "WindowConfig[%s@%s: %.0f,%.0f %.0fx%.0f max=%s full=%s]",
-                    windowId, displayId, x, y, width, height, maximized, fullscreen);
-        }
+    /** The placement of a window to save under a display setup; its bounds are the NORMAL ones. */
+    record WindowConfiguration(String displayId, String windowId, WindowPlacement placement) {
     }
 
 
@@ -116,11 +86,11 @@ class ConfigurationPersistenceManager
     /**
      * Schedule window configuration save with debouncing and reorganization detection
      *
-     * @param config          the window configuration to save
-     * @param propertyManager the property manager to save to
+     * @param config      the window configuration to save
+     * @param layoutStore the layout store to save to
      */
     public void scheduleWindowConfigSave(
-            WindowConfiguration config, LayoutStore propertyManager)
+            WindowConfiguration config, LayoutStore layoutStore)
     {
 
         long currentTime = System.currentTimeMillis();
@@ -132,15 +102,11 @@ class ConfigurationPersistenceManager
             int changeCount = rapidChangeCount.incrementAndGet();
             if (changeCount >= RAPID_CHANGE_THRESHOLD && !reorganizationInProgress) {
                 reorganizationInProgress = true;
-                // log.info("OS reorganization detected ({} changes in {}ms) - buffering saves",
-                //        changeCount, REORGANIZATION_DETECTION_WINDOW_MS);
-
                 // Schedule reorganization end detection with longer cooldown
                 reorganizationEnd = persistenceExecutor.schedule(
                         () -> {
                             reorganizationInProgress = false;
                             rapidChangeCount.set(0);
-                            //  log.info("OS reorganization ended - resuming normal saves");
                         },
                         REORGANIZATION_COOLDOWN_MS,
                         TimeUnit.MILLISECONDS);
@@ -151,7 +117,7 @@ class ConfigurationPersistenceManager
             rapidChangeCount.set(1);
         }
 
-        String configKey = config.windowId + "@" + config.displayId;
+        String configKey = config.windowId() + "@" + config.displayId();
 
         // Cancel previous pending save for this window
         ScheduledFuture<?> previousTask = pendingTasks.get(configKey);
@@ -175,7 +141,7 @@ class ConfigurationPersistenceManager
                     try {
                         WindowConfiguration configToSave = pendingConfigurations.remove(configKey);
                         if (configToSave != null) {
-                            persistWindowConfiguration(configToSave, propertyManager);
+                            persistWindowConfiguration(configToSave, layoutStore);
                         }
 
                     } finally {
@@ -193,9 +159,9 @@ class ConfigurationPersistenceManager
     /**
      * Immediately save all pending configurations (for application shutdown)
      *
-     * @param propertyManager the property manager to save to
+     * @param layoutStore the layout store to save to
      */
-    public void flushPendingConfigurations(LayoutStore propertyManager)
+    public void flushPendingConfigurations(LayoutStore layoutStore)
     {
 
         // Cancel all pending tasks
@@ -214,17 +180,39 @@ class ConfigurationPersistenceManager
                 if (config == null)
                     continue;
                 try {
-                    writeWindowConfiguration(config, propertyManager);
+                    writeWindowConfiguration(config, layoutStore);
                     written = true;
                 } catch (Exception e) {
-                    log.error("Error flushing configuration for " + config.windowId, e);
+                    log.log(Level.ERROR, "Error flushing configuration for " + config.windowId(), e);
                 }
             }
             if (written)
-                propertyManager.getPropertyManager().save();
+                layoutStore.getConfigStore().save();
         };
 
         runSerialized(flush, "Error flushing pending configurations before shutdown");
+    }
+
+
+    /**
+     * Drops a save still pending for a window — it closes and its configuration is removed. One already running is
+     * waited for, so it cannot write the configuration again behind that removal.
+     *
+     * @param displayId the display setup id
+     * @param windowId  the window id
+     */
+    void discardPending(String displayId, String windowId)
+    {
+        String configKey = windowId + "@" + displayId;
+        ScheduledFuture<?> pendingTask = pendingTasks.remove(configKey);
+        if (pendingTask != null) {
+            pendingTask.cancel(false);
+        }
+
+        // A task that took its configuration out already is still writing it
+        if (pendingConfigurations.remove(configKey) == null && pendingTask != null)
+            runSerialized(() -> {
+            }, "Error waiting for the running save of window " + windowId);
     }
 
 
@@ -233,20 +221,15 @@ class ConfigurationPersistenceManager
      * still pending for the same window is dropped, and one already running is waited for, so neither can
      * overwrite this one later.
      *
-     * @param config          the configuration to persist
-     * @param propertyManager the property manager
+     * @param config      the configuration to persist
+     * @param layoutStore the layout store to save to
      */
     void persistWindowConfigurationNow(
-            WindowConfiguration config, LayoutStore propertyManager)
+            WindowConfiguration config, LayoutStore layoutStore)
     {
-        String configKey = config.windowId + "@" + config.displayId;
-        ScheduledFuture<?> pendingTask = pendingTasks.remove(configKey);
-        if (pendingTask != null) {
-            pendingTask.cancel(false);
-        }
-        pendingConfigurations.remove(configKey);
+        discardPending(config.displayId(), config.windowId());
         runSerialized(
-                () -> persistWindowConfiguration(config, propertyManager),
+                () -> persistWindowConfiguration(config, layoutStore),
                 "Error persisting window configuration " + config);
     }
 
@@ -270,7 +253,7 @@ class ConfigurationPersistenceManager
                 Future<?> submitted = persistenceExecutor.submit(write);
                 Future<?> stalled = stalledWrite;
                 if (stalled != null && !stalled.isDone()) {
-                    log.error("{}: the persistence executor is stalled, the write stays queued", failure);
+                    log.log(Level.ERROR, failure + ": the persistence executor is stalled, the write stays queued");
                     return;
                 }
                 try {
@@ -283,13 +266,13 @@ class ConfigurationPersistenceManager
                 if (persistenceExecutor.awaitTermination(flushTimeoutMs, TimeUnit.MILLISECONDS))
                     write.run();
                 else
-                    log.error("{}: the persistence executor did not terminate", failure);
+                    log.log(Level.ERROR, failure + ": the persistence executor did not terminate");
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            log.error(failure, e);
+            log.log(Level.ERROR, failure, e);
         } catch (Exception e) {
-            log.error(failure, e);
+            log.log(Level.ERROR, failure, e);
         }
     }
 
@@ -327,20 +310,20 @@ class ConfigurationPersistenceManager
 
 
     /**
-     * Persist window configuration to property manager
+     * Persist window configuration to the layout store
      *
-     * @param config          the configuration to persist
-     * @param propertyManager the property manager
+     * @param config      the configuration to persist
+     * @param layoutStore the layout store to save to
      */
     private void persistWindowConfiguration(
-            WindowConfiguration config, LayoutStore propertyManager)
+            WindowConfiguration config, LayoutStore layoutStore)
     {
         try {
-            writeWindowConfiguration(config, propertyManager);
-            propertyManager.getPropertyManager().save();
+            writeWindowConfiguration(config, layoutStore);
+            layoutStore.getConfigStore().save();
 
         } catch (Exception e) {
-            log.error("Error persisting window configuration: " + config, e);
+            log.log(Level.ERROR, "Error persisting window configuration: " + config, e);
         }
     }
 
@@ -348,21 +331,22 @@ class ConfigurationPersistenceManager
     /**
      * Set a window configuration's properties, without saving them.
      *
-     * @param config          the configuration to set
-     * @param propertyManager the property manager
+     * @param config      the configuration to set
+     * @param layoutStore the layout store to write to
      */
     private static void writeWindowConfiguration(
-            WindowConfiguration config, LayoutStore propertyManager)
+            WindowConfiguration config, LayoutStore layoutStore)
     {
-        String prefix = LayoutStore.windowSection(config.displayId, config.windowId);
+        String prefix = LayoutStore.windowSection(config.displayId(), config.windowId());
+        Rectangle2D normal = config.placement().normal();
 
-        var properties = propertyManager.getPropertyManager();
-        properties.setIntProperty(prefix, "width", (int) config.width);
-        properties.setIntProperty(prefix, "height", (int) config.height);
-        properties.setIntProperty(prefix, "x", (int) config.x);
-        properties.setIntProperty(prefix, "y", (int) config.y);
-        properties.setBooleanProperty(prefix, "maximized", config.maximized);
-        properties.setBooleanProperty(prefix, "fullscreen", config.fullscreen);
+        var properties = layoutStore.getConfigStore();
+        properties.setIntProperty(prefix, "width", (int) normal.getWidth());
+        properties.setIntProperty(prefix, "height", (int) normal.getHeight());
+        properties.setIntProperty(prefix, "x", (int) normal.getMinX());
+        properties.setIntProperty(prefix, "y", (int) normal.getMinY());
+        properties.setBooleanProperty(prefix, "maximized", config.placement().maximized());
+        properties.setBooleanProperty(prefix, "fullscreen", config.placement().fullscreen());
     }
 
 
@@ -400,15 +384,15 @@ class ConfigurationPersistenceManager
         persistenceExecutor.shutdown();
         try {
             if (!persistenceExecutor.awaitTermination(flushTimeoutMs, TimeUnit.MILLISECONDS)) {
-                log.warn("Executor did not terminate gracefully, forcing shutdown");
+                log.log(Level.WARNING, "Executor did not terminate gracefully, forcing shutdown");
                 persistenceExecutor.shutdownNow();
                 // Wait a bit more for forced termination
                 if (!persistenceExecutor.awaitTermination(flushTimeoutMs, TimeUnit.MILLISECONDS)) {
-                    log.error("Executor did not terminate after forced shutdown");
+                    log.log(Level.ERROR, "Executor did not terminate after forced shutdown");
                 }
             }
         } catch (InterruptedException e) {
-            log.warn("Shutdown interrupted, forcing immediate termination");
+            log.log(Level.WARNING, "Shutdown interrupted, forcing immediate termination");
             persistenceExecutor.shutdownNow();
             Thread.currentThread().interrupt();
         } finally {

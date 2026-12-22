@@ -5,8 +5,12 @@
  */
 package info.brusdeylins.tabletfx;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.lang.invoke.MethodHandles;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
+import java.net.URL;
+import java.util.Set;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -14,64 +18,78 @@ import javafx.scene.control.Label;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.stage.Stage;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
-public abstract class AbstractTablet
+/**
+ * The base class of every tablet: subclass it, build the UI in {@link #createUI(Tab)}, and override the callbacks
+ * needed.
+ *
+ * @author Matthias Brusdeylins
+ */
+public abstract non-sealed class AbstractTablet
         implements
             Tablet
 {
 
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(AbstractTablet.class.getName());
 
-    // Properties of the application
+    /* The INSTANCE keys the framework itself keeps for a tablet */
+    private static final Set<String> RESERVED_KEYS = Set.of("title", "app-type");
+
+    // Properties of the tablet
     TabletPane tabPane;
     Tab tab;
-    LayoutStore appPropertyManager;
-    String applicationType;
-    String applicationId;
+    LayoutStore layoutStore;
+    String type;
+    String tabletId;
     String displayId;
     String windowId;
 
-    /* createUI threw: the tab shows the error label and the app gets none of its later callbacks */
+    /* createUI or onInit threw: the tab shows the error label and the tablet gets none of its later callbacks */
     private boolean uiFailed;
+
+    /* the tab was closed and its configuration removed: a late write must not register the tablet again */
+    private boolean closed;
+
+    /* deinit() ran: the tablet hears it once */
+    private boolean deinitialized;
 
     /* the visibility last delivered to onTabShownChanged, null before the first delivery */
     private Boolean deliveredShown;
 
     /**
-     * Initializes the application. This method is called when the application is created. It should
-     * be used to initialize the application state and properties. This method is called internally
-     * by the TabletPane when the application is added to the tab pane.
+     * Initializes the tablet. This method is called when the tablet is created. It should
+     * be used to initialize the tablet state and properties. This method is called internally
+     * by the TabletPane when the tablet is added to the tab pane.
      *
      * <p>
-     * A {@link RuntimeException} from {@link #createUI(Tab)} is logged and replaces the tab content by an error
-     * label; the application then receives none of {@link #onInit()}, {@link #onDisplayChange()},
-     * {@link #onTabShownChanged(boolean)} and {@link #onDeinit(boolean)}, so they may rely on a complete UI.
+     * A {@link RuntimeException} or {@link LinkageError} from {@link #createUI(Tab)} or {@link #onInit()} is logged
+     * and replaces the tab content by an error label; the tablet then receives none of its later callbacks, so
+     * they may rely on a complete UI — what it started before it threw, it has to end itself. Thrown by a later
+     * callback, it is logged and harms no other tablet.
      *
-     * @param tabPane            the TabletPane where the application is displayed
-     * @param tab                the Tab where the application is displayed
-     * @param appPropertyManager the configuration for the TabletPane
-     * @param applicationType    the type of the application
-     * @param applicationId      the ID of the application instance
-     * @param windowId           the ID of the window where the application is running
-     * @param displayId          the ID of the display where the application is running
+     * @param tabPane     the TabletPane where the tablet is displayed
+     * @param tab         the Tab where the tablet is displayed
+     * @param layoutStore the configuration for the TabletPane
+     * @param type        the type of the tablet
+     * @param tabletId    the ID of the tablet instance
+     * @param windowId    the ID of the window where the tablet is running
+     * @param displayId   the ID of the display where the tablet is running
      */
-    public void init(
+    void init(
             TabletPane tabPane,
             Tab tab,
-            LayoutStore appPropertyManager,
-            String applicationType,
-            String applicationId,
+            LayoutStore layoutStore,
+            String type,
+            String tabletId,
             String windowId,
             String displayId)
     {
 
         if (tabPane == null
                 || tab == null
-                || appPropertyManager == null
-                || applicationType == null
-                || applicationId == null
+                || layoutStore == null
+                || type == null
+                || tabletId == null
                 || windowId == null
                 || displayId == null) {
             throw new IllegalArgumentException("Parameters cannot be null");
@@ -79,38 +97,38 @@ public abstract class AbstractTablet
 
         this.tabPane = tabPane;
         this.tab = tab;
-        this.appPropertyManager = appPropertyManager;
-        this.applicationType = applicationType;
-        this.applicationId = applicationId;
+        this.layoutStore = layoutStore;
+        this.type = type;
+        this.tabletId = tabletId;
         this.windowId = windowId;
         this.displayId = displayId;
 
         // Always save app-type and title for restoration
-        appPropertyManager.properties().setAppStringProperty(applicationId, "app-type", applicationType);
+        layoutStore.properties().ofTablet(tabletId).setString("app-type", type);
         if (tab.getText() != null && !tab.getText().trim().isEmpty()) {
-            appPropertyManager.properties().setAppStringProperty(applicationId, "title", tab.getText());
+            layoutStore.properties().ofTablet(tabletId).setString("title", tab.getText());
         }
 
         /* timed apart: the UI build is what a lazy surface saves, the data path never is (StartupObserver) */
-        StartupObserver observer = tabPane.environment().startupObserver();
-        long started = System.nanoTime();
+        TabletEnvironment environment = tabPane.environment();
         try {
+            long uiStarted = System.nanoTime();
             this.createUI(tab);
-        } catch (RuntimeException e) {
+            environment.observe((observer) -> observer.section(type + " " + tabletId + " createUI", uiStarted));
+            long initStarted = System.nanoTime();
+            this.onInit();
+            environment.observe((observer) -> observer.section(type + " " + tabletId + " onInit", initStarted));
+        } catch (RuntimeException | LinkageError e) {
             /* a half-built UI must not register callbacks running on its null fields */
-            log.error("Application {} of type {} failed to create its UI", applicationId, applicationType, e);
+            log.log(Level.ERROR, "Tablet " + tabletId + " of type " + type + " failed to start", e);
             uiFailed = true;
             tab.setContent(new Label(tabPane.text("error.fxml") + " " + e));
             return;
         }
-        observer.section(applicationType + " " + applicationId + " createUI", started);
-        started = System.nanoTime();
-        this.onInit();
-        observer.section(applicationType + " " + applicationId + " onInit", started);
-        this.onDisplayChange();
+        this.guarded("onDisplayChange", this::onDisplayChange);
 
         /*
-         * Tab visibility, for apps that park heavy surfaces while hidden (see
+         * Tab visibility, for tablets that park heavy surfaces while hidden (see
          * onTabShownChanged). The initial state is delivered once, here, so a
          * tab restored behind the selected one starts parked; the pane adds
          * its window's minimise and restore (refreshTabShown).
@@ -120,13 +138,34 @@ public abstract class AbstractTablet
     }
 
 
+    /* Runs a callback of the tablet: what it throws is logged and stops neither its caller nor the other tabs. */
+    private void guarded(String callback, Runnable body)
+    {
+        try {
+            body.run();
+        } catch (RuntimeException | LinkageError e) {
+            log.log(Level.ERROR, "Tablet " + tabletId + " of type " + type + " failed in " + callback, e);
+        }
+    }
+
+
+    /* Whether a write to this scope is dropped: a closed tablet has CLASS values only. */
+    private boolean droppedAfterClose(Scope scope, String key)
+    {
+        if (!closed || scope == Scope.CLASS)
+            return false;
+        log.log(Level.DEBUG, "Tablet " + tabletId + " is closed, " + scope + " property " + key + " not written");
+        return true;
+    }
+
+
     /**
      * Whether a tab is on display: selected in its pane, and its window not minimised.
      *
      * @param selected  whether the tab is the selected one of its tab pane
      * @param iconified whether the tab's window is minimised
      * @return {@code true} when the tab is the one on display
-     * @since 0.5.5
+     * @since 0.1.0
      */
     static boolean tabShown(boolean selected, boolean iconified)
     {
@@ -135,13 +174,13 @@ public abstract class AbstractTablet
 
 
     /**
-     * Re-derives whether this application's tab is on display and delivers a change to
+     * Re-derives whether this tablet's tab is on display and delivers a change to
      * {@link #onTabShownChanged(boolean)}. Called on a tab selection and by the hosting
      * {@link TabletPane} when its window is minimised or restored.
      */
     void refreshTabShown()
     {
-        if (uiFailed)
+        if (uiFailed || deinitialized)
             return;
         TabPane pane = tab.getTabPane();
         Scene scene = pane == null ? null : pane.getScene();
@@ -150,19 +189,19 @@ public abstract class AbstractTablet
         if (Boolean.valueOf(shown).equals(deliveredShown))
             return;
         deliveredShown = shown;
-        this.onTabShownChanged(shown);
+        this.guarded("onTabShownChanged", () -> this.onTabShownChanged(shown));
     }
 
 
     /**
-     * Called when this application's tab becomes the shown one of its tab pane, or stops being
+     * Called when this tablet's tab becomes the shown one of its tab pane, or stops being
      * it — including the hop through a drag to another window and the minimise or restore of its
      * window (see {@link #tabShown(boolean, boolean)}). A hidden tab still renders: its
-     * canvases keep their textures, so an app holding large surfaces should release them here and
+     * canvases keep their textures, so a tablet holding large surfaces should release them here and
      * rebuild on return. The default does nothing.
      *
      * @param shown {@code true} when the tab is the one on display
-     * @since 0.5.5
+     * @since 0.1.0
      */
     protected void onTabShownChanged(boolean shown)
     {
@@ -170,21 +209,34 @@ public abstract class AbstractTablet
 
 
     /**
-     * Deinitializes the application. This method is called when the application is closed. It
-     * should be used to clean up resources and save the application state. This method is called
-     * internally by the TabletPane when the application is removed from the tab pane.
+     * Ends the tablet, once: calls {@link #onDeinit(boolean)} and saves its state. Called by the TabletPane when the
+     * tab or its window is closed.
+     *
+     * @param closedForGood whether the tab is closed for good: its later INSTANCE and DISPLAY writes are dropped
      */
-    public void deinit(boolean appGettingDestroyed)
+    void deinit(boolean closedForGood)
     {
+        // once: a tablet may close others, which their closing window closes, too
+        if (deinitialized)
+            return;
+        deinitialized = true;
         if (!uiFailed) {
-            this.onDeinit(appGettingDestroyed);
+            this.guarded("onDeinit", () -> this.onDeinit(closedForGood));
         }
-        this.appPropertyManager.getPropertyManager().save();
+        closed = closedForGood;
+        this.guarded("the save of its state", this.layoutStore.getConfigStore()::save);
+    }
+
+
+    /* Whether the tablet was closed, with its tab or its window. */
+    boolean isEnded()
+    {
+        return deinitialized || tab.getTabPane() == null;
     }
 
 
     /**
-     * Returns the TabletPane where the application is displayed.
+     * Returns the TabletPane where the tablet is displayed.
      *
      * @return the TabletPane
      */
@@ -195,10 +247,11 @@ public abstract class AbstractTablet
 
 
     /**
-     * Returns the Tab where the application UI is defined.
+     * Returns the Tab where the tablet UI is defined.
      *
      * @return the Tab
      */
+    @Override
     public Tab getTab()
     {
         return tab;
@@ -206,37 +259,39 @@ public abstract class AbstractTablet
 
 
     /**
-     * Returns the application type.
+     * Returns the tablet type.
      *
-     * @return the application type
+     * @return the tablet type
      */
-    public String getApplicationType()
+    @Override
+    public String getType()
     {
-        return applicationType;
+        return type;
     }
 
 
     /**
-     * Returns the application instance ID.
+     * Returns the tablet instance ID.
      *
-     * @return the application instance ID
+     * @return the tablet instance ID
      */
-    public String getApplicationId()
+    @Override
+    public String getId()
     {
-        return applicationId;
+        return tabletId;
     }
 
 
     /**
-     * Sets the display and window ID for the application. This method is called internally, so the
-     * user should not call this method directly.
+     * Sets the display and window ID for the tablet. The window group calls it when the tab
+     * moves or the display setup changes.
      *
      * @param displayId the display ID to set, this is used to identify the display where the
-     *                      application is running.
+     *                      tablet is running.
      * @param windowId  the window ID to set, this is used to identify the window where the
-     *                      application is running.
+     *                      tablet is running.
      */
-    public void setDisplayAndWindowId(String displayId, String windowId)
+    void setDisplayAndWindowId(String displayId, String windowId)
     {
         if (displayId == null || windowId == null || displayId.isEmpty() || windowId.isEmpty()) {
             throw new IllegalArgumentException("Display ID and Window ID cannot be null or empty");
@@ -245,19 +300,20 @@ public abstract class AbstractTablet
         this.displayId = displayId;
         this.windowId = windowId;
 
-        // If the display ID has changed, we need to notify the application. Compare from the
+        // If the display ID has changed, we need to notify the tablet. Compare from the
         // guaranteed-non-null argument so a null pre-init this.displayId cannot NPE.
-        if (!displayId.equals(oldDisplayId) && !uiFailed) {
-            this.onDisplayChange();
+        if (!displayId.equals(oldDisplayId) && !uiFailed && !deinitialized) {
+            this.guarded("onDisplayChange", this::onDisplayChange);
         }
     }
 
 
     /**
-     * Returns the display ID where the application is running.
+     * Returns the display ID where the tablet is running.
      *
      * @return the display ID
      */
+    @Override
     public String getDisplayId()
     {
         return displayId;
@@ -265,10 +321,11 @@ public abstract class AbstractTablet
 
 
     /**
-     * Returns the window ID where the application is running.
+     * Returns the window ID where the tablet is running.
      *
      * @return the window ID
      */
+    @Override
     public String getWindowId()
     {
         return windowId;
@@ -276,22 +333,24 @@ public abstract class AbstractTablet
 
 
     /**
-     * Returns the title of the application in the tab bar.
+     * Returns the title of the tablet in the tab bar.
      *
-     * @return the title of the application
+     * @return the title of the tablet
      */
-    public String getApplicationTitle()
+    @Override
+    public String getTitle()
     {
         return tab.getText();
     }
 
 
     /**
-     * Sets the title of the application in the tab bar.
+     * Sets the title of the tablet in the tab bar.
      *
-     * @param title the title of the application to set
+     * @param title the title of the tablet to set, null for none
      */
-    public void setApplicationTitle(String title)
+    @Override
+    public void setTitle(String title)
     {
         if (title == null) {
             title = "";
@@ -299,18 +358,19 @@ public abstract class AbstractTablet
         tab.setText(title);
 
         // Keep the persisted title in sync with the live tab, mirroring init(), so a restored
-        // application shows the current title rather than a stale one.
-        if (!title.isEmpty()) {
-            appPropertyManager.properties().setAppStringProperty(applicationId, "title", title);
+        // tablet shows the current title rather than a stale one.
+        if (!closed) {
+            layoutStore.properties().ofTablet(tabletId).setString("title", title);
         }
     }
 
 
     /**
-     * Returns the icon for the application in the tab bar.
+     * Returns the icon for the tablet in the tab bar.
      *
-     * @return the icon for the application
+     * @return the icon for the tablet
      */
+    @Override
     public Node getIcon()
     {
         return tab.getGraphic();
@@ -318,13 +378,29 @@ public abstract class AbstractTablet
 
 
     /**
-     * Sets the icon for the application in the tab bar.
+     * Sets the icon for the tablet in the tab bar.
      *
-     * @param icon the icon for the application to set, if null, the icon is removed
+     * @param icon the icon for the tablet to set, if null, the icon is removed
      */
+    @Override
     public void setIcon(Node icon)
     {
         tab.setGraphic(icon);
+    }
+
+
+    /* The properties of this tablet in {@code scope}, for an access to {@code key}. */
+    private LayoutProperties.Section section(Scope scope, String key)
+    {
+        if (scope == null || key == null || key.isEmpty())
+            throw new IllegalArgumentException("Scope and key cannot be null or empty");
+        if (scope == Scope.INSTANCE && RESERVED_KEYS.contains(key.trim()))
+            throw new IllegalArgumentException("The INSTANCE key " + key + " is reserved, see TabletConfig.Scope");
+        return switch (scope) {
+            case INSTANCE -> layoutStore.properties().ofTablet(tabletId);
+            case DISPLAY -> layoutStore.properties().ofDisplay(displayId, windowId, tabletId);
+            case CLASS -> layoutStore.properties().ofType(type);
+        };
     }
 
 
@@ -336,23 +412,11 @@ public abstract class AbstractTablet
      * @return the value of the property
      * @throws ConfigNotFoundException if the property is not found
      */
+    @Override
     public String getStringProperty(Scope scope, String key)
             throws ConfigNotFoundException
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppStringProperty(this.applicationId, key);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayStringProperty(
-                    this.displayId, this.windowId, this.applicationId, key);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassStringProperty(this.applicationType, key);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getString(key);
     }
 
 
@@ -364,23 +428,10 @@ public abstract class AbstractTablet
      * @param defaultValue the default value to return if the property is not set
      * @return the value of the property or the default value if not set
      */
+    @Override
     public String getStringProperty(Scope scope, String key, String defaultValue)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppStringProperty(this.applicationId, key, defaultValue);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayStringProperty(
-                    this.displayId, this.windowId, this.applicationId, key, defaultValue);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassStringProperty(
-                    this.applicationType, key, defaultValue);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getString(key, defaultValue);
     }
 
 
@@ -391,23 +442,12 @@ public abstract class AbstractTablet
      * @param key   the key of the property
      * @param value the value to set for the property
      */
+    @Override
     public void setStringProperty(Scope scope, String key, String value)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            appPropertyManager.properties().setAppStringProperty(this.applicationId, key, value);
-        } else if (scope == Scope.DISPLAY) {
-            appPropertyManager.properties().setAppDisplayStringProperty(
-                    this.displayId, this.windowId, this.applicationId, key, value);
-        } else if (scope == Scope.CLASS) {
-            appPropertyManager.properties().setAppClassStringProperty(
-                    this.applicationType, key, value);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        LayoutProperties.Section section = section(scope, key);
+        if (!droppedAfterClose(scope, key))
+            section.setString(key, value);
     }
 
 
@@ -416,26 +456,14 @@ public abstract class AbstractTablet
      *
      * @param scope the scope of the property (INSTANCE, DISPLAY, or CLASS)
      * @param key   the key of the property
-     * @return the value of the property, or false if not set
+     * @return the value of the property
      * @throws ConfigNotFoundException if the property is not found
      */
+    @Override
     public boolean getBooleanProperty(Scope scope, String key)
             throws ConfigNotFoundException
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppBooleanProperty(this.applicationId, key);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayBooleanProperty(
-                    this.displayId, this.windowId, this.applicationId, key);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassBooleanProperty(this.applicationType, key);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getBoolean(key);
     }
 
 
@@ -445,24 +473,12 @@ public abstract class AbstractTablet
      * @param scope        the scope of the property (INSTANCE, DISPLAY, or CLASS)
      * @param key          the key of the property
      * @param defaultValue the default value to return if the property is not set
-     * @return the value of the property, or false if not set
+     * @return the value of the property or the default value if not set
      */
+    @Override
     public boolean getBooleanProperty(Scope scope, String key, boolean defaultValue)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppBooleanProperty(this.applicationId, key, defaultValue);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayBooleanProperty(
-                    this.displayId, this.windowId, this.applicationId, key, defaultValue);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassBooleanProperty(this.applicationType, key, defaultValue);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getBoolean(key, defaultValue);
     }
 
 
@@ -473,22 +489,12 @@ public abstract class AbstractTablet
      * @param key   the key of the property
      * @param value the value to set for the property
      */
+    @Override
     public void setBooleanProperty(Scope scope, String key, boolean value)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            appPropertyManager.properties().setAppBooleanProperty(this.applicationId, key, value);
-        } else if (scope == Scope.DISPLAY) {
-            appPropertyManager.properties().setAppDisplayBooleanProperty(
-                    this.displayId, this.windowId, this.applicationId, key, value);
-        } else if (scope == Scope.CLASS) {
-            appPropertyManager.properties().setAppClassBooleanProperty(this.applicationType, key, value);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        LayoutProperties.Section section = section(scope, key);
+        if (!droppedAfterClose(scope, key))
+            section.setBoolean(key, value);
     }
 
 
@@ -497,25 +503,13 @@ public abstract class AbstractTablet
      *
      * @param scope the scope of the property (INSTANCE, DISPLAY, or CLASS)
      * @param key   the key of the property
-     * @return the value of the property, or 0 if not set
-     * @throws ConfigNotFoundException
+     * @return the value of the property
+     * @throws ConfigNotFoundException if the property is not found
      */
+    @Override
     public int getIntProperty(Scope scope, String key) throws ConfigNotFoundException
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppIntProperty(this.applicationId, key);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayIntProperty(
-                    this.displayId, this.windowId, this.applicationId, key);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassIntProperty(this.applicationType, key);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getInt(key);
     }
 
 
@@ -525,24 +519,12 @@ public abstract class AbstractTablet
      * @param scope        the scope of the property (INSTANCE, DISPLAY, or CLASS)
      * @param key          the key of the property
      * @param defaultValue the default value to return if the property is not set
-     * @return the value of the property, or 0 if not set
+     * @return the value of the property or the default value if not set
      */
+    @Override
     public int getIntProperty(Scope scope, String key, int defaultValue)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            return appPropertyManager.properties().getAppIntProperty(this.applicationId, key, defaultValue);
-        } else if (scope == Scope.DISPLAY) {
-            return appPropertyManager.properties().getAppDisplayIntProperty(
-                    this.displayId, this.windowId, this.applicationId, key, defaultValue);
-        } else if (scope == Scope.CLASS) {
-            return appPropertyManager.properties().getAppClassIntProperty(this.applicationType, key, defaultValue);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        return section(scope, key).getInt(key, defaultValue);
     }
 
 
@@ -553,22 +535,12 @@ public abstract class AbstractTablet
      * @param key   the key of the property
      * @param value the value to set for the property
      */
+    @Override
     public void setIntProperty(Scope scope, String key, int value)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            appPropertyManager.properties().setAppIntProperty(this.applicationId, key, value);
-        } else if (scope == Scope.DISPLAY) {
-            appPropertyManager.properties().setAppDisplayIntProperty(
-                    this.displayId, this.windowId, this.applicationId, key, value);
-        } else if (scope == Scope.CLASS) {
-            appPropertyManager.properties().setAppClassIntProperty(this.applicationType, key, value);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        LayoutProperties.Section section = section(scope, key);
+        if (!droppedAfterClose(scope, key))
+            section.setInt(key, value);
     }
 
 
@@ -578,22 +550,10 @@ public abstract class AbstractTablet
      * @param scope the scope of the property (INSTANCE, DISPLAY, or CLASS)
      * @param key   the key of the property to remove
      */
+    @Override
     public void removeProperty(Scope scope, String key)
     {
-        if (scope == null || key == null || key.isEmpty()) {
-            throw new IllegalArgumentException("Scope and key cannot be null or empty");
-        }
-
-        if (scope == Scope.INSTANCE) {
-            appPropertyManager.properties().removeAppProperty(this.applicationId, key);
-        } else if (scope == Scope.DISPLAY) {
-            appPropertyManager.properties().removeAppDisplayProperty(
-                    this.displayId, this.windowId, this.applicationId, key);
-        } else if (scope == Scope.CLASS) {
-            appPropertyManager.properties().removeAppClassProperty(this.applicationType, key);
-        } else {
-            throw new IllegalArgumentException("Unknown property scope: " + scope);
-        }
+        section(scope, key).remove(key);
     }
 
 
@@ -603,21 +563,20 @@ public abstract class AbstractTablet
      * thread holds already.
      *
      * @param work the property changes to save together
-     * @throws IllegalStateException when another thread holds a save batch
-     * @since 0.5.5
+     * @since 0.1.0
      */
     @Override
     public void inSaveBatch(Runnable work)
     {
-        appPropertyManager.inSaveBatch(work);
+        layoutStore.inSaveBatch(work);
     }
 
 
     /**
-     * Load an FXML file and return the root node. This method provides a convenient way to load
-     * FXML files for tab content.
+     * Load an FXML file with this tablet as its controller and return the root node. A file naming its own
+     * controller ({@code fx:controller}) is loaded by {@link #loadFXML(String, Object) loadFXML(path, null)}.
      *
-     * @param fxmlPath the path to the FXML file (relative to resources)
+     * @param fxmlPath the path to the FXML file, relative to the class of the tablet or absolute with a leading "/"
      * @return the root node from the FXML file
      * @throws IOException if the FXML file cannot be loaded
      */
@@ -628,25 +587,11 @@ public abstract class AbstractTablet
 
 
     /**
-     * Load an FXML file without setting a controller. Use this when the FXML file already specifies
-     * a controller.
-     *
-     * @param fxmlPath the path to the FXML file (relative to resources)
-     * @return the root node from the FXML file
-     * @throws IOException if the FXML file cannot be loaded
-     */
-    protected Node loadFXMLWithoutController(String fxmlPath) throws IOException
-    {
-        return loadFXML(fxmlPath, null);
-    }
-
-
-    /**
      * Load an FXML file with a custom controller and return the root node. This method provides a
      * way to load FXML files with a separate controller.
      *
-     * @param fxmlPath   the path to the FXML file (relative to resources)
-     * @param controller the controller instance to use for the FXML
+     * @param fxmlPath   the path to the FXML file, relative to the class of the tablet or absolute with a leading "/"
+     * @param controller the controller instance to use for the FXML, null when the file names its own
      * @return the root node from the FXML file
      * @throws IOException if the FXML file cannot be loaded
      */
@@ -661,16 +606,10 @@ public abstract class AbstractTablet
         /* never the thread's context class loader: AWT re-attaches the macOS FX thread without one */
         loader.setClassLoader(getClass().getClassLoader());
 
-        // Support both absolute and relative paths
-        if (fxmlPath.startsWith("/")) {
-            // Absolute path - use ClassLoader to load from root of classpath
-            loader.setLocation(getClass().getClassLoader().getResource(fxmlPath.substring(1)));
-        } else {
-            // Relative path - use getClass().getResource() as before
-            loader.setLocation(getClass().getResource(fxmlPath));
-        }
-
-        // Only set controller if provided and FXML doesn't already specify one
+        URL location = getClass().getResource(fxmlPath);
+        if (location == null)
+            throw new FileNotFoundException("No FXML file " + fxmlPath + " for " + getClass().getName());
+        loader.setLocation(location);
         if (controller != null) {
             loader.setController(controller);
         }

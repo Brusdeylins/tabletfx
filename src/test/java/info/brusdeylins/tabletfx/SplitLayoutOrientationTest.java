@@ -24,7 +24,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@link SplitLayout} choosing the orientation by the split's own shape — the owner decision of 2026-12-14:
+ * {@link SplitLayout} choosing the orientation by the split's own shape:
  * {@code stackBelowAspect(1.2)} with a hysteresis of ±5 % (side by side down to 1.14, stacked up to 1.26, by hand),
  * stacked as well where the minima do not fit side by side (Help: tree 200 + divider + reading area 400 > 550). Each
  * orientation keeps its own drag, bounds follow the axis, and neither a switch nor {@code apply()} writes anything.
@@ -38,7 +38,7 @@ class SplitLayoutOrientationTest
     private static final double PIXEL = 0.5;
 
     private SplitLayoutHost host;
-    private AbstractTablet app;
+    private AbstractTablet tablet;
     private SplitPane split;
     private Region side;
     private Region content;
@@ -49,7 +49,7 @@ class SplitLayoutOrientationTest
     void open()
     {
         host = new SplitLayoutHost();
-        app = host.open();
+        tablet = host.open();
     }
 
 
@@ -73,7 +73,7 @@ class SplitLayoutOrientationTest
             split.applyCss();
             split.resize(width, height);
             split.layout();
-            layout = configure.apply(SplitLayout.forDisplay(app, "help.sidebar", split)
+            layout = configure.apply(SplitLayout.forDisplay(tablet, "help.sidebar", split)
                     .side(side, position, 200, 450, 300)).install();
         });
         settle();
@@ -133,7 +133,7 @@ class SplitLayoutOrientationTest
         assertThat(orientation()).isEqualTo(Orientation.HORIZONTAL);
         assertThat(sideAtEnd()).as("side right").isTrue();
         double dragged = dragEndSide(380);
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.h.side")).isEqualTo(Long.toString(Math.round(dragged)));
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.h.side")).isEqualTo(Long.toString(Math.round(dragged)));
 
         resize(600, 900);
         assertThat(orientation()).isEqualTo(Orientation.VERTICAL);
@@ -165,10 +165,10 @@ class SplitLayoutOrientationTest
         settle();
 
         assertThat(orientation()).isEqualTo(Orientation.VERTICAL);
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.h.side")).isEqualTo(Long.toString(dragged));
-        assertThat(read(app, Scope.CLASS, "help.sidebar.h.side")).isEqualTo(Long.toString(dragged));
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.v.side")).as("stacked untouched").isNull();
-        assertThat(read(app, Scope.CLASS, "help.sidebar.v.side")).as("stacked untouched").isNull();
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.h.side")).isEqualTo(Long.toString(dragged));
+        assertThat(read(tablet, Scope.CLASS, "help.sidebar.h.side")).isEqualTo(Long.toString(dragged));
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.v.side")).as("stacked untouched").isNull();
+        assertThat(read(tablet, Scope.CLASS, "help.sidebar.v.side")).as("stacked untouched").isNull();
     }
 
 
@@ -190,7 +190,7 @@ class SplitLayoutOrientationTest
             side = new Region();
             content = new Region();
             split = new SplitPane(side, content);
-            layout = SplitLayout.forDisplay(app, "help.sidebar", split)
+            layout = SplitLayout.forDisplay(tablet, "help.sidebar", split)
                     .side(side, SplitLayout.Side.END, 200, 450, 300).stackBelowAspect(1.2).install();
             new Scene(split, 600, 900);
             split.applyCss();
@@ -243,7 +243,7 @@ class SplitLayoutOrientationTest
             new Scene(split, 600, 900);
             split.applyCss();
             split.layout();
-            SplitLayout.forDisplay(app, "widget.split", split).install();
+            SplitLayout.forDisplay(tablet, "widget.split", split).install();
             split.resize(2000, 400);
             split.layout();
         });
@@ -281,7 +281,7 @@ class SplitLayoutOrientationTest
             content = new Region();
             content.setMinWidth(400);
             split = new SplitPane(side, content);
-            layout = SplitLayout.forDisplay(app, "help.sidebar", split)
+            layout = SplitLayout.forDisplay(tablet, "help.sidebar", split)
                     .side(side, SplitLayout.Side.START, 200, 450, 300).stackBelowAspect(1.2).install();
             BorderPane pane = new BorderPane(split);
             new Scene(pane, 550, 300);
@@ -319,13 +319,13 @@ class SplitLayoutOrientationTest
         assertThat(onFx(() -> new double[]{side.getMinWidth(), side.getMaxWidth(), side.getMinHeight(),
                 side.getMaxHeight()})).containsExactly(Region.USE_COMPUTED_SIZE, Region.USE_COMPUTED_SIZE, 200, 450);
         assertThat(dragEndSide(500)).as("a drag stops at 450").isCloseTo(450.0, within(PIXEL));
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.v.side")).isEqualTo("450");
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.v.side")).isEqualTo("450");
         assertThat(dragEndSide(100)).as("and at 200").isCloseTo(200.0, within(PIXEL));
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.v.side")).isEqualTo("200");
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.v.side")).isEqualTo("200");
 
         resize(1600, 600);
         assertThat(onFx(() -> side.getMinWidth())).isEqualTo(200);
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.h.side")).as("side by side untouched").isNull();
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.h.side")).as("side by side untouched").isNull();
     }
 
 
@@ -358,8 +358,8 @@ class SplitLayoutOrientationTest
         settle();
 
         assertThat(host.batches()).isZero();
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.h.side")).isNull();
-        assertThat(read(app, Scope.DISPLAY, "help.sidebar.v.side")).isNull();
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.h.side")).isNull();
+        assertThat(read(tablet, Scope.DISPLAY, "help.sidebar.v.side")).isNull();
     }
 
 
@@ -373,7 +373,7 @@ class SplitLayoutOrientationTest
             split.applyCss();
             split.resize(1600, 600);
             split.layout();
-            layout = SplitLayout.forDisplay(app, "editor.split", split).stackBelowAspect(1.2).install();
+            layout = SplitLayout.forDisplay(tablet, "editor.split", split).stackBelowAspect(1.2).install();
         });
         settle();
         double[] sideBySide = dragDividers(0.2, 0.5);
@@ -388,8 +388,8 @@ class SplitLayoutOrientationTest
         assertThat(onFx(() -> split.getDividerPositions())).containsExactly(sideBySide, within(0.01));
         resize(600, 900);
         assertThat(onFx(() -> split.getDividerPositions())).containsExactly(stacked, within(0.01));
-        assertThat(Double.parseDouble(read(app, Scope.DISPLAY, "editor.split.h.1"))).isCloseTo(0.5, within(0.01));
-        assertThat(Double.parseDouble(read(app, Scope.DISPLAY, "editor.split.v.1"))).isCloseTo(0.8, within(0.01));
+        assertThat(Double.parseDouble(read(tablet, Scope.DISPLAY, "editor.split.h.1"))).isCloseTo(0.5, within(0.01));
+        assertThat(Double.parseDouble(read(tablet, Scope.DISPLAY, "editor.split.v.1"))).isCloseTo(0.8, within(0.01));
     }
 
 

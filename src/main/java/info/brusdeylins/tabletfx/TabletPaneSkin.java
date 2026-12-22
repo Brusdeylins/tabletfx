@@ -6,12 +6,13 @@
 package info.brusdeylins.tabletfx;
 
 // Imports
-import java.lang.invoke.MethodHandles;
+import java.lang.System.Logger;
+import java.lang.System.Logger.Level;
+import java.util.List;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
-import javafx.beans.Observable;
 import javafx.beans.WeakInvalidationListener;
-import javafx.collections.FXCollections;
+import javafx.beans.value.ChangeListener;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.geometry.Bounds;
@@ -21,33 +22,31 @@ import javafx.scene.Node;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
-import javafx.scene.control.MenuItem;
+import javafx.scene.control.Labeled;
 import javafx.scene.control.RadioMenuItem;
 import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.skin.TabPaneSkin;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.WritableImage;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.Pane;
 import javafx.scene.paint.Color;
 import javafx.scene.robot.Robot;
+import javafx.scene.shape.FillRule;
+import javafx.scene.shape.SVGPath;
 import javafx.stage.Stage;
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-import org.kordamp.ikonli.javafx.FontIcon;
-import org.kordamp.ikonli.materialdesign2.MaterialDesignP;
 
 /**
  * The TabletPaneSkin extends the JavaFX TabPaneSkin and adds the following features:
  *
  * <ul>
- * <li>Traggable Tabs to reorder the tabs.
- * <li>Traggable Tabs outside the window to create a new window with the dragged tab.
- * <li>A special "+" Tab to create new tabs, which is shown when the user clicks on it or when the
- * user selects it.
+ * <li>Draggable Tabs to reorder the tabs.
+ * <li>Draggable Tabs outside the window to create a new window with the dragged tab.
+ * <li>A special "+" Tab behind all others, which opens the menu to create a new tab.
  * <li>A ContextMenu that is shown when the user clicks on the more button, which contains all
  * tabs except the plus tab.
  * </ul>
@@ -59,10 +58,16 @@ class TabletPaneSkin extends TabPaneSkin
 {
 
     // Logger
-    private static final Logger log = LogManager.getLogger(MethodHandles.lookup().lookupClass());
+    private static final Logger log = System.getLogger(TabletPaneSkin.class.getName());
 
-    // The Button to add a new tab.
+    // Marks a header as highlighted, in its properties
+    private static final String HIGHLIGHT = "tabletfx.highlight";
+
+    // The "+" tab, which opens the menu to add a new tab
     private Tab plusTab;
+
+    // Reverts a selection of the plus tab and opens its menu
+    private ChangeListener<Tab> plusTabSelected;
 
     // Coalesces queued "keep the plus tab last" retries (see ensurePlusTabAtEnd).
     private boolean plusTabRepositionPending;
@@ -71,22 +76,15 @@ class TabletPaneSkin extends TabPaneSkin
     private Node dragOverHeader;
 
     /**
-     * The ContextMenu that is shown when the user clicks on the more button. It contains all tabs
-     * except the plus tab.
+     * An entry of the overflow menu, which follows the text and the disabled state of its tab.
      *
      * @see TabPaneSkin#TabMenuItem
      */
-    class TabMenuItem extends RadioMenuItem
+    static class TabMenuItem extends RadioMenuItem
     {
         Tab tab;
 
-        private InvalidationListener disableListener = new InvalidationListener() {
-            @Override
-            public void invalidated(Observable o)
-            {
-                setDisable(tab.isDisable());
-            }
-        };
+        private final InvalidationListener disableListener = (observable) -> setDisable(this.tab.isDisable());
 
         private WeakInvalidationListener weakDisableListener = new WeakInvalidationListener(disableListener);
 
@@ -97,20 +95,6 @@ class TabletPaneSkin extends TabPaneSkin
             setDisable(tab.isDisable());
             tab.disableProperty().addListener(weakDisableListener);
             textProperty().bind(tab.textProperty());
-        }
-
-
-        public Tab getTab()
-        {
-            return tab;
-        }
-
-
-        public void dispose()
-        {
-            textProperty().unbind();
-            tab.disableProperty().removeListener(weakDisableListener);
-            tab = null;
         }
     }
 
@@ -126,14 +110,35 @@ class TabletPaneSkin extends TabPaneSkin
         // Waits until all internal nodes are created and then attaches the event handlers.
         Platform.runLater(
                 () -> {
+                    // replaced by another skin before it was set up
+                    if (this.getSkinnable() == null)
+                        return;
+
                     // Drag-&-Drop-Eventhandlers
                     attachAllTabHandlers();
                     attachTabPaneDragDropHandlers();
 
-                    // addAddTabButton();
                     attachOverflowMenu();
                     addPlusTab();
                 });
+    }
+
+
+    /** Takes the plus tab along: the next skin brings its own. */
+    @Override
+    public void dispose()
+    {
+        TabletPane tabPane = (TabletPane) this.getSkinnable();
+        if (tabPane == null)
+            return;
+        Tab own = plusTab;
+        plusTab = null;
+        if (own != null)
+            tabPane.getSelectionModel().selectedItemProperty().removeListener(plusTabSelected);
+
+        // first, or this skin would still animate the header of the plus tab away
+        super.dispose();
+        tabPane.getTabs().remove(own);
     }
 
 
@@ -150,14 +155,12 @@ class TabletPaneSkin extends TabPaneSkin
         if (n == null) {
             return null;
         }
-        if (n instanceof ImageView) {
-            ImageView iv = (ImageView) n;
+        if (n instanceof ImageView iv) {
             ImageView imageview = new ImageView();
             imageview.imageProperty().bind(iv.imageProperty());
             return imageview;
         }
-        if (n instanceof Label) {
-            Label l = (Label) n;
+        if (n instanceof Label l) {
             Label label = new Label(l.getText(), clone(l.getGraphic()));
             label.textProperty().bind(l.textProperty());
             return label;
@@ -177,6 +180,21 @@ class TabletPaneSkin extends TabPaneSkin
     }
 
 
+    /** A plus in a circle, 18 px in total, in the text color of its tab, so it follows every theme. */
+    private static Node plusIcon()
+    {
+        SVGPath icon = new SVGPath();
+        // an invisible 18 x 18 frame, the ring (outer and inner circle), the plus
+        icon.setContent("M0 0ZM18 18Z M1.5 9a7.5 7.5 0 1 0 15 0a7.5 7.5 0 1 0-15 0Z M3 9a6 6 0 1 0 12 0a6 6 0 1 0-12 0Z"
+                + " M8.25 5.25h1.5v3h3v1.5h-3v3h-1.5v-3h-3v-1.5h3Z");
+        icon.setFillRule(FillRule.EVEN_ODD);
+        icon.fillProperty().bind(icon.parentProperty()
+                .flatMap(parent -> parent instanceof Labeled label ? label.textFillProperty() : null)
+                .orElse(Color.BLACK));
+        return icon;
+    }
+
+
     /** Adds a special "+" Tab to the TabPane to create new tabs. */
     private void addPlusTab()
     {
@@ -184,11 +202,8 @@ class TabletPaneSkin extends TabPaneSkin
         // create the plus tab
         plusTab = new Tab();
 
-        plusTab.setGraphic(new FontIcon(MaterialDesignP.PLUS_CIRCLE_OUTLINE));
+        plusTab.setGraphic(plusIcon());
         plusTab.setClosable(false);
-
-        // no content;
-        plusTab.setContent(null);
 
         // css class to filter
         plusTab.getStyleClass().add("plus-tab");
@@ -196,10 +211,10 @@ class TabletPaneSkin extends TabPaneSkin
         // add the plus tab to the tab pane
         this.getSkinnable().getTabs().add(plusTab);
 
-        // add a click listener to the plus tab (if ony one tab is available)
-        Node PlusHeader = getHeaderForTab(plusTab);
-        if (PlusHeader != null) {
-            PlusHeader.setOnMouseClicked(
+        // add a click listener to the plus tab (if only one tab is available)
+        Node plusHeader = getHeaderForTab(plusTab);
+        if (plusHeader != null) {
+            plusHeader.setOnMouseClicked(
                     e -> {
                         if (this.getSkinnable().getTabs().size() == 1)
                             showPlusTabMenu();
@@ -211,13 +226,14 @@ class TabletPaneSkin extends TabPaneSkin
                 .getSelectionModel()
                 .selectedItemProperty()
                 .addListener(
-                        (obs, oldTab, selectedTab) -> {
+                        plusTabSelected = (obs, oldTab, selectedTab) -> {
                             if (selectedTab == plusTab
                                     && this.getSkinnable().getTabs().size() > 1) {
                                 // Revert to the previously selected tab; if there was none (oldTab
-                                // null) or it was the plus tab itself, fall back to the first real
-                                // tab so the pane never ends up with nothing selected.
-                                Tab revertTo = (oldTab != null && oldTab != plusTab) ? oldTab : null;
+                                // null), it was the plus tab itself or it left the pane, fall back to
+                                // the first real tab so the pane never ends up with nothing selected.
+                                boolean left = oldTab != null && !this.getSkinnable().getTabs().contains(oldTab);
+                                Tab revertTo = oldTab != plusTab && !left ? oldTab : null;
                                 if (revertTo == null)
                                     for (Tab candidate : this.getSkinnable().getTabs())
                                         if (candidate != plusTab) {
@@ -226,10 +242,10 @@ class TabletPaneSkin extends TabPaneSkin
                                         }
                                 if (revertTo != null)
                                     this.getSkinnable().getSelectionModel().select(revertTo);
-                                // Show on the NEXT pulse: a synchronous show inside the click handler
-                                // gets auto-hidden by the same click's mouse-release (and by a focus
-                                // handoff from heavy content like the script editor). Deferred, the
-                                // menu opens cleanly and takes focus itself.
+                                if (left)
+                                    return; // no click: the pane chose the neighbour of the tab that left
+                                // Deferred: the mouse release of the same click, or a focus handoff of the
+                                // tab content, would hide a menu shown at once
                                 Platform.runLater(this::showPlusTabMenu);
                             }
                         });
@@ -240,16 +256,15 @@ class TabletPaneSkin extends TabPaneSkin
 
 
     /**
-     * Ensures the plus tab stays the last tab. The move is deferred onto the FX pulse (the tab
-     * list is unmodifiable mid-change) and — crucially — RETRIED on the next pulse when the list
-     * is still layout-locked, instead of failing silently. A single lost reposition used to leave
-     * the plus tab stranded before a content tab (heavy async content like the script editor hit
-     * that window reliably), which broke the "+" click. Queued retries are coalesced.
+     * Ensures the plus tab stays the last tab. The move is deferred, as the tab list is unmodifiable
+     * mid-change, and retried while the list is still locked. Queued retries are coalesced.
      */
     private void ensurePlusTabAtEnd()
     {
+        if (this.getSkinnable() == null || plusTab == null)
+            return; /* disposed, or not set up yet */
         ObservableList<Tab> tabs = this.getSkinnable().getTabs();
-        if (tabs.isEmpty() || tabs.get(tabs.size() - 1) == plusTab)
+        if (!tabs.isEmpty() && tabs.get(tabs.size() - 1) == plusTab)
             return; /* already last — nothing to do */
         if (plusTabRepositionPending)
             return; /* a retry is already queued — coalesce */
@@ -262,8 +277,10 @@ class TabletPaneSkin extends TabPaneSkin
     private void repositionPlusTab()
     {
         plusTabRepositionPending = false;
+        if (this.getSkinnable() == null || plusTab == null)
+            return;
         ObservableList<Tab> tabs = this.getSkinnable().getTabs();
-        if (tabs.isEmpty() || tabs.get(tabs.size() - 1) == plusTab)
+        if (!tabs.isEmpty() && tabs.get(tabs.size() - 1) == plusTab)
             return;
         try {
             tabs.remove(plusTab);
@@ -289,10 +306,8 @@ class TabletPaneSkin extends TabPaneSkin
     private void showPlusTabMenu()
     {
 
-        // get the context menu per factory, must be registered in the TabletPane
+        // the menu of the host's entries, or a placeholder without any
         ContextMenu menu = ((TabletPane) this.getSkinnable()).getPlusTabContextMenu();
-        if (menu == null)
-            return;
 
         Node plusHeader = getHeaderForTab(plusTab);
         if (plusHeader != null) {
@@ -300,9 +315,7 @@ class TabletPaneSkin extends TabPaneSkin
             return;
         }
 
-        // getHeaderForTab matches header nodes to tabs BY INDEX, which is unreliable after the
-        // plus tab is repositioned / restored (the headers region can hold a different count or
-        // order than the tab list) — it then returns null and the "+" silently does nothing.
+        // No header yet, right after the plus tab was repositioned: the "+" must not silently do nothing.
         // Anchor at the header region's trailing edge (where the plus tab sits) instead.
         Pane headers = getHeaderRegionForTabPane(this.getSkinnable());
         if (headers != null)
@@ -323,7 +336,11 @@ class TabletPaneSkin extends TabPaneSkin
         tabPane.applyCss();
         tabPane.layout();
 
-        Pane overflowBtn = (Pane) tabPane.lookup(".tab-header-area .control-buttons-tab .tab-down-button");
+        // below this pane's own header area: a tab content with tabs of its own has such a button, too
+        Pane tabHeaderArea = getHeaderAreaForTabPane(tabPane);
+        if (tabHeaderArea == null)
+            return;
+        Pane overflowBtn = (Pane) tabHeaderArea.lookup(".control-buttons-tab .tab-down-button");
         if (overflowBtn != null) {
             // Override the default mouse click handler of the overflow button
             overflowBtn.setOnMouseClicked(
@@ -348,27 +365,19 @@ class TabletPaneSkin extends TabPaneSkin
 
         ContextMenu popup = new ContextMenu();
         ToggleGroup group = new ToggleGroup();
-        ObservableList<RadioMenuItem> menuitems = FXCollections.<RadioMenuItem>observableArrayList();
+        Tab selectedTab = tabPane.getSelectionModel().getSelectedItem();
 
         for (final Tab tab : tabPane.getTabs()) {
             if (tab == plusTab)
-                continue; // Plus-Tab überspringen
+                continue;
             TabMenuItem item = new TabMenuItem(tab);
             item.setToggleGroup(group);
+            item.setSelected(tab == selectedTab);
             item.setOnAction(t -> getSkinnable().getSelectionModel().select(tab));
-            menuitems.add(item);
+            popup.getItems().add(item);
         }
-        // Popup direkt am Button öffnen
-        popup.getItems().addAll(menuitems);
 
-        Tab selectedTab = getSkinnable().getSelectionModel().getSelectedItem();
-        for (MenuItem mi : popup.getItems()) {
-            TabMenuItem tmi = (TabMenuItem) mi;
-            if (tmi.getTab().equals(selectedTab)) {
-                tmi.setSelected(true);
-                break;
-            }
-        }
+        // open the popup right below the button
         popup.show(anchor, Side.BOTTOM, 0, 0);
     }
 
@@ -417,14 +426,14 @@ class TabletPaneSkin extends TabPaneSkin
             }
 
         } catch (Exception ex) {
-            log.error("TabletPaneSkin: failed to attach tab handlers", ex);
+            log.log(Level.ERROR, "TabletPaneSkin: failed to attach tab handlers", ex);
         }
     }
 
 
     /**
-     * Attaches the required Drag-&-Drop-Eventhandlers to a single header. If no associated tab is
-     * found or the tab is not closable, the node is ignored.
+     * Attaches the required Drag-&-Drop-Eventhandlers to a single header. A header without a tab and
+     * the one of the plus tab start no drag.
      *
      * @param header The header to attach the handlers to.
      */
@@ -448,10 +457,10 @@ class TabletPaneSkin extends TabPaneSkin
 
                     // Create a snapshot image as Drag View
                     SnapshotParameters params = new SnapshotParameters();
-                    params.setFill(javafx.scene.paint.Color.TRANSPARENT);
-                    javafx.scene.image.WritableImage dragImage = header.snapshot(params, null);
+                    params.setFill(Color.TRANSPARENT);
+                    WritableImage dragImage = header.snapshot(params, null);
 
-                    // stars the Drag operation
+                    // starts the Drag operation
                     Dragboard db = header.startDragAndDrop(TransferMode.MOVE);
                     if (db == null) {
                         event.consume();
@@ -462,13 +471,10 @@ class TabletPaneSkin extends TabPaneSkin
                     db.setDragView(dragImage, dragImage.getWidth() / 2, dragImage.getHeight() / 2);
 
                     // make the header (tab) transparent
-                    setTraggedTabOpacity(0.2);
+                    setDraggedTabOpacity(0.2);
 
-                    // Dragboard must have some content, but we need it to be a Tab, which isn't
-                    // supported
-                    // so we store it in a local variable and just put arbitrary content in the
-                    // dragbaord:
-                    // A custom text format, so other applications can't handle it
+                    // A dragboard cannot carry a Tab: the support holds it, and the dragboard gets the id of the
+                    // group in a custom format, which other applications can't handle
                     ClipboardContent content = new ClipboardContent();
                     content.put(getSupport().getDataFormat(), getSupport().getDragGroupID());
                     db.setContent(content);
@@ -476,105 +482,8 @@ class TabletPaneSkin extends TabPaneSkin
                     event.consume();
                 });
 
-        // The DragDone-Handler if a drag operation is dropped inside the TabPane
-        header.setOnDragDropped(
-                event -> {
-
-                    // accept only a drag of this window group
-                    if (!isDragOfThisGroup(event.getDragboard()))
-                        return;
-
-                    // if the drop was not completed
-                    if (!event.isDropCompleted()) {
-
-                        TabletPane sourceTabPane = getSupport().getSourceTabPane();
-                        if (sourceTabPane == null)
-                            return;
-
-                        Pane sourceHeadersRegion = getHeaderRegionForTabPane(sourceTabPane);
-                        if (sourceHeadersRegion == null)
-                            return;
-
-                        TabletPane myTabPane = (TabletPane) this.getSkinnable();
-                        if (myTabPane == null)
-                            return;
-
-                        Pane myHeadersRegion = getHeaderRegionForTabPane(myTabPane);
-                        if (myHeadersRegion == null)
-                            return;
-
-                        // remove the highlight from all headers
-                        resetAllHeaderStyles(myTabPane);
-
-                        // remove transparency from tab
-                        setTraggedTabOpacity(1.0);
-
-                        // get the source stage
-                        Stage myStage = (Stage) myTabPane.getScene().getWindow();
-                        if (myStage != null) {
-
-                            // get the new index of the dragged tab
-                            Point2D localPoint = sourceHeadersRegion.sceneToLocal(
-                                    event.getSceneX(), event.getSceneY());
-                            double mouseX = localPoint.getX();
-                            int newIndex = computeInsertionIndex(myHeadersRegion, mouseX);
-
-                            // move the dragged tab to the new position
-                            Tab draggedTab = getSupport().getDraggedTab();
-                            if (draggedTab != null) {
-                                ObservableList<Tab> sourceTabs = sourceTabPane.getTabs();
-                                ObservableList<Tab> myTabs = myTabPane.getTabs();
-
-                                int currentIndex = myTabs.indexOf(
-                                        draggedTab); // can be -1 if not in the list,
-                                // because it is an other
-                                // TabPane
-                                if (currentIndex == -1) {
-                                    currentIndex--; // make it -2 if not in the list
-                                }
-
-                                if (currentIndex != newIndex
-                                        && currentIndex != newIndex
-                                                - 1) { // only if not entering the same
-                                    // position (left and right
-                                    // side
-                                    // of the tab)
-
-                                    if (currentIndex < newIndex && currentIndex != -2) {
-                                        newIndex--;
-                                    }
-
-                                    sourceTabs.remove(draggedTab);
-                                    sourceTabPane.checkEmptyAndClose();
-
-                                    if (newIndex >= myTabs.size()) {
-                                        myTabs.add(draggedTab);
-                                    } else {
-                                        myTabs.add(newIndex, draggedTab);
-                                    }
-                                }
-
-                                // move the configuration of the tab from the source TabPane to
-                                // the target TabPane
-                                myTabPane.moveTabConfigFromPane(draggedTab, sourceTabPane);
-
-                                // select the tab again
-                                myTabPane.getSelectionModel().select(draggedTab);
-                            }
-                        }
-
-                        getSupport().removeDraggedTab();
-                        getSupport().removeSourceTabPane();
-                    }
-
-                    event.setDropCompleted(true);
-
-                    event.consume();
-                });
-
-        // The DragDone-Handler if a drag operation is done outside the window (never called inside
-        // the
-        // window)
+        // The DragDone-Handler ends a drag no tab bar took: outside the window it came from, the tab gets
+        // a window of its own
         header.setOnDragDone(
                 event -> {
 
@@ -593,7 +502,7 @@ class TabletPaneSkin extends TabPaneSkin
                         resetAllHeaderStyles(sourceTabPane);
 
                         // remove transparency from tab
-                        setTraggedTabOpacity(1.0);
+                        setDraggedTabOpacity(1.0);
 
                         // get the source stage
                         Stage sourceStage = (Stage) sourceTabPane.getScene().getWindow();
@@ -636,7 +545,6 @@ class TabletPaneSkin extends TabPaneSkin
     {
         header.setOnDragDetected(null);
         header.setOnDragDone(null);
-        header.setOnDragDropped(null);
     }
 
 
@@ -651,7 +559,7 @@ class TabletPaneSkin extends TabPaneSkin
         if (tabHeaderArea == null)
             return;
 
-        // Globaler DragEntered-Handler (from outside the TabPane)
+        // Global DragEntered-Handler (from outside the TabPane)
         tabHeaderArea.setOnDragEntered(
                 event -> {
 
@@ -659,17 +567,15 @@ class TabletPaneSkin extends TabPaneSkin
                     if (!isDragOfThisGroup(event.getDragboard()))
                         return;
 
-                    // Visuals, if needed (not null)
+                    // Visuals
                     TabletPane myTabPane = (TabletPane) this.getSkinnable();
-                    if (myTabPane == null)
-                        return;
 
-                    setTraggedTabOpacity(0.2);
+                    setDraggedTabOpacity(0.2);
                     resetAllHeaderStyles(myTabPane);
                     event.consume();
                 });
 
-        // Globaler DragExited-Handler (outside the TabPane)
+        // Global DragExited-Handler (outside the TabPane)
         tabHeaderArea.setOnDragExited(
                 event -> {
 
@@ -677,17 +583,15 @@ class TabletPaneSkin extends TabPaneSkin
                     if (!isDragOfThisGroup(event.getDragboard()))
                         return;
 
-                    // Visuals, if needed (not null)
+                    // Visuals
                     TabletPane myTabPane = (TabletPane) this.getSkinnable();
-                    if (myTabPane == null)
-                        return;
 
-                    setTraggedTabOpacity(1.0);
+                    setDraggedTabOpacity(1.0);
                     resetAllHeaderStyles(myTabPane);
                     event.consume();
                 });
 
-        // Globaler DragOver-Handler (inside the TabPane)
+        // Global DragOver-Handler (inside the TabPane)
         tabHeaderArea.setOnDragOver(
                 event -> {
 
@@ -710,7 +614,9 @@ class TabletPaneSkin extends TabPaneSkin
                     int newIndex = computeInsertionIndex(myHeadersRegion, mouseX);
 
                     // the header at the new position — past the last one, the last one
-                    ObservableList<Node> headers = myHeadersRegion.getChildren();
+                    List<Node> headers = liveHeaders(myHeadersRegion);
+                    if (headers.isEmpty())
+                        return;
                     Node target = headers.get(newIndex < headers.size() ? newIndex : headers.size() - 1);
 
                     // move the highlight only when the position changed or a reset took it away — restyling
@@ -725,7 +631,7 @@ class TabletPaneSkin extends TabPaneSkin
                     event.consume();
                 });
 
-        // Globaler Drag dropped Handler (inside the TabPane, outside the tabs)
+        // Global Drag dropped Handler (inside the TabPane, beside the tabs or in the strip above them)
         tabHeaderArea.setOnDragDropped(
                 event -> {
 
@@ -733,52 +639,64 @@ class TabletPaneSkin extends TabPaneSkin
                     if (!isDragOfThisGroup(event.getDragboard()))
                         return;
 
-                    // if the drop was not completed
-                    if (!event.isDropCompleted()) {
-
-                        TabletPane sourceTabPane = getSupport().getSourceTabPane();
-                        if (sourceTabPane == null)
-                            return;
-
-                        TabletPane myTabPane = (TabletPane) this.getSkinnable();
-                        if (myTabPane == null)
-                            return;
-
-                        // remove the highlight from all headers
-                        resetAllHeaderStyles(myTabPane);
-
-                        // get the dragging tab
-                        Tab draggedTab = getSupport().getDraggedTab();
-                        if (draggedTab != null) {
-
-                            // remove transparency tragged from tab
-                            setTraggedTabOpacity(1.0);
-
-                            // move the configuration of the tab from the source TabPane to the
-                            // target TabPane
-                            myTabPane.moveTabConfigFromPane(draggedTab, sourceTabPane);
-
-                            // adds the dragged tab to the last position, because it was dropped
-                            // outside the
-                            // tabs, but in the TabPane
-                            ObservableList<Tab> sourceTabs = sourceTabPane.getTabs();
-                            sourceTabs.remove(draggedTab);
-
-                            ObservableList<Tab> myTabs = myTabPane.getTabs();
-                            myTabs.add(draggedTab);
-
-                            myTabPane.getSelectionModel().select(draggedTab);
-
-                            sourceTabPane.checkEmptyAndClose();
-                        }
-
-                        getSupport().removeDraggedTab();
-                        getSupport().removeSourceTabPane();
-                    }
+                    if (!event.isDropCompleted())
+                        dropOnTabs(event.getSceneX(), event.getSceneY());
 
                     event.setDropCompleted(true);
                     event.consume();
                 });
+    }
+
+
+    /**
+     * Drops the dragged tab on the tab bar of this pane, at the position under the pointer: beside the tabs, behind the
+     * last one.
+     *
+     * @param sceneX the scene x of the drop
+     * @param sceneY the scene y of the drop
+     */
+    void dropOnTabs(double sceneX, double sceneY)
+    {
+        TabletPane target = (TabletPane) this.getSkinnable();
+        Pane headersRegion = getHeaderRegionForTabPane(target);
+        if (headersRegion != null)
+            dropAt(computeInsertionIndex(headersRegion, headersRegion.sceneToLocal(sceneX, sceneY).getX()));
+    }
+
+
+    /* Moves the dragged tab in front of the tab at {@code position} of this pane and ends the drag. */
+    private void dropAt(int position)
+    {
+        TabletPane target = (TabletPane) this.getSkinnable();
+        Tab tab = getSupport().getDraggedTab();
+
+        // the window that holds the tab now: closed or moved while it was dragged, it left the one it came from
+        TabletPane source = tab != null && tab.getTabPane() instanceof TabletPane holder ? holder : null;
+        resetAllHeaderStyles(target);
+        setDraggedTabOpacity(1.0);
+
+        if (source != null) {
+            // -1 for a tab of another window; the tab itself does not count for its new position
+            int current = target.getTabs().indexOf(tab);
+            int index = current >= 0 && current < position ? position - 1 : position;
+
+            // a window left by its only tab must not close before the tab has arrived, in the same window even
+            boolean suspended = source.suspendAutoClose(true);
+            try {
+                if (index != current) {
+                    source.takeOff(tab);
+                    target.getTabs().add(Math.min(index, target.getTabs().size()), tab);
+                }
+            } finally {
+                source.suspendAutoClose(suspended);
+            }
+
+            target.moveTabConfigFromPane(tab, source);
+            target.getSelectionModel().select(tab);
+            source.checkEmptyAndClose();
+        }
+        getSupport().removeDraggedTab();
+        getSupport().removeSourceTabPane();
     }
 
 
@@ -805,17 +723,17 @@ class TabletPaneSkin extends TabPaneSkin
     private int computeInsertionIndex(Pane headersRegion, double mouseX)
     {
         int index = 0;
+        boolean mirrored = isMirrored();
 
         // now find the new index
-        ObservableList<Node> nodes = headersRegion.getChildren();
-        for (Node node : nodes) {
+        for (Node node : liveHeaders(headersRegion)) {
 
             // get the bounds of the current node
             Bounds bounds = node.getBoundsInParent();
             double midX = bounds.getMinX() + bounds.getWidth() / 2.0;
 
             // if the mouse is past the tab's horizontal midpoint, the insertion index moves past it
-            if (mouseX > midX) {
+            if (mirrored ? mouseX < midX : mouseX > midX) {
                 index++;
             }
         }
@@ -824,13 +742,31 @@ class TabletPaneSkin extends TabPaneSkin
     }
 
 
+    /* Whether the skin of JavaFX lays the headers out from the far end: it turns the tab bar of these sides. */
+    private boolean isMirrored()
+    {
+        Side side = this.getSkinnable().getSide();
+        return side == Side.BOTTOM || side == Side.LEFT;
+    }
+
+
+    /* The headers of the open tabs in their order — the one of a closed tab stays while it animates away. */
+    private List<Node> liveHeaders(Pane headersRegion)
+    {
+        return headersRegion.getChildren().stream()
+                .filter((header) -> header.getProperties().get(Tab.class) instanceof Tab tab
+                        && tab.getTabPane() == this.getSkinnable())
+                .toList();
+    }
+
+
     /**
-     * Sets the opacity of the header of the actively tragged tab, which must be in the current
+     * Sets the opacity of the header of the actively dragged tab, which must be in the current
      * source TabPane.
      *
      * @param opacity The opacity to set.
      */
-    private void setTraggedTabOpacity(double opacity)
+    private void setDraggedTabOpacity(double opacity)
     {
 
         Tab tab = getSupport().getDraggedTab();
@@ -841,13 +777,10 @@ class TabletPaneSkin extends TabPaneSkin
         if (headersRegion == null)
             return;
 
-        for (Node header : headersRegion.getChildrenUnmodifiable()) {
-            Tab associatedTab = getTabForHeader(header);
-            if (associatedTab == tab) {
+        // of the source pane, which can be another window's
+        for (Node header : headersRegion.getChildrenUnmodifiable())
+            if (header.getProperties().get(Tab.class) == tab)
                 header.setOpacity(opacity);
-                break;
-            }
-        }
     }
 
 
@@ -857,65 +790,60 @@ class TabletPaneSkin extends TabPaneSkin
      * @param color The JavaFX Color to convert.
      * @return The web color string.
      */
-    private String toWebColor(javafx.scene.paint.Color color)
+    private String toWebColor(Color color)
     {
         int red = (int) Math.round(color.getRed() * 255);
         int green = (int) Math.round(color.getGreen() * 255);
         int blue = (int) Math.round(color.getBlue() * 255);
-        return String.format("#%02X%02X%02X", red, green, blue);
+        int alpha = (int) Math.round(color.getOpacity() * 255);
+        return String.format("#%02X%02X%02X%02X", red, green, blue, alpha);
     }
 
 
     /**
-     * Highlights the left border of a given header.
+     * Highlights the border of a given header the dragged tab lands at, on top of the style the host gave its tab.
      *
      * @param header The header to highlight.
      */
     private void highlightHeader(Node header)
     {
-
-        // save the old style
-        if (header.getProperties().get("oldStyle") == null) {
-            header.getProperties().put("oldStyle", header.getStyle());
-        }
-
-        header.setStyle(highlightStyle());
+        String own = ownStyle(header);
+        String color = toWebColor(((TabletPane) this.getSkinnable()).getDragColor());
+        header.getProperties().put(HIGHLIGHT, true);
+        header.setStyle((own.isEmpty() || own.endsWith(";") ? own : own + ";")
+                + (isMirrored()
+                        ? "-fx-border-color: transparent " + color + " transparent transparent"
+                                + "; -fx-border-width: 0 2px 0 0;"
+                        : "-fx-border-color: transparent transparent transparent " + color
+                                + "; -fx-border-width: 0 0 0 2px;"));
     }
 
 
-    /** The inline style of a highlighted header: a left border in the drag color. */
-    private String highlightStyle()
-    {
-        Color col = ((TabletPane) this.getSkinnable()).getDragColor();
-        String cssColor = toWebColor(col);
-
-        return "-fx-border-color: transparent transparent transparent "
-                + cssColor
-                + "; -fx-border-width: 0 0 0 2px;";
-    }
-
-
-    /** Whether {@code header} still carries the highlight — a reset of any skin restores its old style. */
+    /** Whether {@code header} still carries the highlight — a reset of any skin takes it away. */
     private boolean isHighlighted(Node header)
     {
-        return highlightStyle().equals(header.getStyle());
+        return header.getProperties().containsKey(HIGHLIGHT);
     }
 
 
     /**
-     * Resets the style of a given header to the previous style.
+     * Takes the highlight off a given header.
      *
      * @param header The header to reset the style for.
      */
     private void resetHeaderStyle(Node header)
     {
-        Object old = header.getProperties().get("oldStyle");
-        if (old instanceof String) {
-            header.setStyle((String) old);
-            header.getProperties().remove("oldStyle");
-        } else {
-            header.setStyle(null); // if nothing was saved, reset inline style
-        }
+        if (header.getProperties().remove(HIGHLIGHT) != null)
+            header.setStyle(ownStyle(header));
+    }
+
+
+    /* The style the host gave the tab of a header: the skin of JavaFX shows it on the header. */
+    private static String ownStyle(Node header)
+    {
+        return header.getProperties().get(Tab.class) instanceof Tab tab && tab.getStyle() != null
+                ? tab.getStyle().strip()
+                : "";
     }
 
 
@@ -941,26 +869,23 @@ class TabletPaneSkin extends TabPaneSkin
 
 
     /**
-     * Returns the headers area as Pane of a given TabPane. The HeadereArea contains the region with
+     * Returns the headers area as Pane of a given TabPane. The header area contains the region with
      * the headers of the TabPane and is responsible for painting all tabs.
      *
      * @param tabPane The TabPane to get the headersPane from.
-     * @return The Pane containing the headers of the TabPane.
-     * @exception Exception If an error occurs during the Reflection.
+     * @return The Pane containing the headers of the TabPane, or null if the TabPane has none.
      * @see TabPane
      * @see TabPaneSkin
      */
     private Pane getHeaderAreaForTabPane(TabPane tabPane)
     {
-        // Search ONLY the tab pane's DIRECT children (the skin's own nodes). A subtree lookup()
-        // descends into the SELECTED tab's content — e.g. the script editor's own nested tab
-        // bars — and returns THEIR header area instead of this pane's, which misplaced the "+"
-        // menu and made getHeaderForTab miss (the nested region has a different child count).
+        // Only the direct children: a lookup() would descend into the selected tab's content and could
+        // find the header area of a tab pane nested there
         for (Node child : tabPane.getChildrenUnmodifiable())
             if (child instanceof Pane pane && pane.getStyleClass().contains("tab-header-area"))
                 return pane;
 
-        log.error(
+        log.log(Level.ERROR,
                 "Could not find the tab-header-area in the TabPane. This may cause issues with the TabletPaneSkin.");
         return null;
     }
@@ -971,21 +896,19 @@ class TabletPaneSkin extends TabPaneSkin
      * in the TabPane. The headers are the draggable areas of the tabs in the TabPane.
      *
      * @param tabPane The TabPane to get the headersRegion from.
-     * @return The headersRegion of the TabPane.
-     * @exception Exception If an error occurs during the Reflection.
+     * @return The headersRegion of the TabPane, or null if the TabPane has none.
      * @see TabPane
      * @see TabPaneSkin
      */
     private Pane getHeaderRegionForTabPane(TabPane tabPane)
     {
-        Pane result = null;
         Pane tabHeaderArea = getHeaderAreaForTabPane(tabPane);
 
         if (tabHeaderArea == null)
             return null;
-        result = (Pane) tabHeaderArea.lookup(".tab-header-area .headers-region");
+        Pane result = (Pane) tabHeaderArea.lookup(".tab-header-area .headers-region");
         if (result == null) {
-            log.error(
+            log.log(Level.ERROR,
                     "Could not find the headers-region in the TabPane. This may cause issues with the TabletPaneSkin.");
         }
 
@@ -1004,14 +927,15 @@ class TabletPaneSkin extends TabPaneSkin
     private Tab getTabForHeader(Node header)
     {
 
-        TabPane tabPane = getSkinnable(); // hier holen wir uns die TabPane
+        TabPane tabPane = getSkinnable();
         Pane headersRegion = getHeaderRegionForTabPane(tabPane);
         if (headersRegion == null)
             return null;
 
-        int idx = headersRegion.getChildren().indexOf(header);
-        ObservableList<Tab> tabs = tabPane.getTabs();
-        return (idx >= 0 && idx < tabs.size()) ? tabs.get(idx) : null;
+        // the skin of JavaFX files the tab with its header
+        return headersRegion.getChildren().contains(header)
+                && header.getProperties().get(Tab.class) instanceof Tab tab
+                && tabPane.getTabs().contains(tab) ? tab : null;
     }
 
 
@@ -1029,12 +953,9 @@ class TabletPaneSkin extends TabPaneSkin
         if (headersRegion == null)
             return null;
 
-        // finde Index des Tabs …
-        int idx = tabPane.getTabs().indexOf(tab);
-
-        // … und gib das entsprechende Header-Node zurück
-        return (idx >= 0 && idx < headersRegion.getChildren().size())
-                ? headersRegion.getChildren().get(idx)
-                : null;
+        for (Node header : headersRegion.getChildren())
+            if (tab != null && header.getProperties().get(Tab.class) == tab)
+                return header;
+        return null;
     }
 }

@@ -5,50 +5,53 @@
  */
 package info.brusdeylins.tabletfx;
 
-public class PlusMenuEntry
+/**
+ * An entry of the plus tab's menu: it opens a tablet of its type.
+ *
+ * @author Matthias Brusdeylins
+ */
+public final class PlusMenuEntry
 {
 
+    private final String type;
     private final String title;
-    private final String appType;
 
-    /**
-     * Constructor for the PlusMenuEntry.
-     *
-     * @param title   the title of the menu entry, which is displayed in the menu
-     * @param appType the type of application this entry represents for the application factory
-     */
-    public PlusMenuEntry(String title, String appType)
+    private PlusMenuEntry(String type, String title)
     {
-
-        if (title == null || title.trim().isEmpty()) {
-            throw new IllegalArgumentException("Title cannot be null or empty");
-        }
-        if (appType == null || appType.trim().isEmpty()) {
-            throw new IllegalArgumentException("AppType cannot be null or empty");
-        }
-        this.title = title.trim();
-        this.appType = appType.trim();
+        this.type = type;
+        this.title = title;
     }
 
 
     /**
-     * Gets the title of the menu entry.
+     * An entry for {@code type} — the arguments in the order of {@link TabletPane#openTablet(String, String)}.
      *
-     * @return the title of the menu entry
+     * @param type  the type of the tablet, as its {@link TabletFactory} knows it
+     * @param title the title of the entry and of the tab it opens
+     * @return the entry
+     * @throws IllegalArgumentException if an argument is null or blank
+     * @since 0.9.0
      */
-    public String getTitle()
+    public static PlusMenuEntry of(String type, String title)
+    {
+        if (type == null || type.isBlank())
+            throw new IllegalArgumentException("Type cannot be null or empty");
+        if (title == null || title.isBlank())
+            throw new IllegalArgumentException("Title cannot be null or empty");
+        return new PlusMenuEntry(type.trim(), title.trim());
+    }
+
+
+    /** Returns the type of the tablet the entry opens. */
+    public String type()
+    {
+        return type;
+    }
+
+
+    /** Returns the title of the entry and of the tab it opens. */
+    public String title()
     {
         return title;
-    }
-
-
-    /**
-     * Gets the application type of the menu entry.
-     *
-     * @return the application type of the menu entry
-     */
-    public String getAppType()
-    {
-        return appType;
     }
 }

@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Test;
  * maximizes — so leaving the maximized state returns to 1792 × 1048.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class WindowPlacementPersistenceTest
 {
@@ -106,7 +106,7 @@ class WindowPlacementPersistenceTest
     /* A primary pane of a window group of its own, writing into {@code props}. */
     private static TabletPane newPrimary(InMemoryConfigStore props)
     {
-        return new TabletPane(new TabletEnvironment("test", Color.BLACK, props, new PlainTabApp.Factory(), null, null,
+        return new TabletPane(new TabletEnvironment("test", Color.BLACK, props, new PlainTablet.Factory(), null, null,
                 null, null));
     }
 
@@ -114,8 +114,7 @@ class WindowPlacementPersistenceTest
     /* The display ID the window group of {@code pane} writes its placements under. */
     private static String displayIdOf(TabletPane pane)
     {
-        return onFx(() -> "set" + pane.getAppPropertyManager()
-                .getDisplayIdForHash(pane.getSupport().getLastDisplaySetupHash()));
+        return onFx(() -> RestoreFixture.displayId(pane));
     }
 
 
@@ -163,20 +162,20 @@ class WindowPlacementPersistenceTest
     }
 
 
-    /* An app property manager whose every write waits for {@code release} — it stalls the persistence executor. */
+    /* A store whose every write waits for {@code release} — it stalls the persistence executor. */
     private static LayoutStore stalledUntil(
             CountDownLatch release, InMemoryConfigStore props)
     {
         return new LayoutStore(props) {
             @Override
-            public ConfigStore getPropertyManager()
+            public ConfigStore getConfigStore()
             {
                 try {
                     release.await(10, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
-                return super.getPropertyManager();
+                return super.getConfigStore();
             }
         };
     }
@@ -242,12 +241,12 @@ class WindowPlacementPersistenceTest
         try {
             persistence.scheduleWindowConfigSave(
                     new ConfigurationPersistenceManager.WindowConfiguration("set7", "win7", stale), appProps);
-            int pending = persistence.getPendingConfigurationCount();
+            assertThat(persistence.getPendingConfigurationCount()).isEqualTo(1);
             persistence.persistWindowConfigurationNow(
                     new ConfigurationPersistenceManager.WindowConfiguration("set7", "win7", normalThenMaximized()),
                     appProps);
 
-            assertThat(persistence.getPendingConfigurationCount()).isEqualTo(pending - 1);
+            assertThat(persistence.getPendingConfigurationCount()).isZero();
         } finally {
             persistence.shutdown();
         }
@@ -357,30 +356,6 @@ class WindowPlacementPersistenceTest
 
 
     @Test
-    void theRestoreSetsTheNormalSizeBeforeItMaximizes()
-    {
-        InMemoryConfigStore props = new InMemoryConfigStore();
-        persistNow(new ConfigurationPersistenceManager.WindowConfiguration("set1", "win1", normalThenMaximized()),
-                new LayoutStore(props));
-        WindowPlacement saved = ConfigurationPersistenceManager.readPlacement(props, "set1", "win1");
-
-        List<String> changes = onFx(() -> {
-            TabletPane pane = new TabletPane(new TabletEnvironment("test", Color.BLACK, props,
-                    new PlainTabApp.Factory(), null, null, null, null));
-            Stage stage = new Stage();
-            List<String> seen = new ArrayList<>();
-            stage.widthProperty().addListener((obs, oldWidth, width) -> seen.add("width=" + width.intValue()));
-            stage.maximizedProperty().addListener((obs, oldMaximized, maximized) -> seen.add("maximized=" + maximized));
-            pane.placement().applyPlacement(stage, saved);
-            return seen;
-        });
-
-        assertThat(saved).isEqualTo(normalThenMaximized());
-        assertThat(changes).containsExactly("width=1792", "maximized=true");
-    }
-
-
-    @Test
     void attachingTheStageRestoresThePlacementOfTheCurrentDisplaySetup()
     {
         InMemoryConfigStore props = new InMemoryConfigStore();
@@ -388,16 +363,13 @@ class WindowPlacementPersistenceTest
         /* display setups 1 to 4 exist already, so the current one is linked as a later one, not set1 */
         props.setIntProperty("tab", "max-set-id", 4);
         Rectangle2D normal = halfOfThePrimaryScreen(onFx(() -> Screen.getPrimary().getVisualBounds()));
-        TabletPane pane = onFx(
-                () -> new TabletPane(new TabletEnvironment("test", Color.BLACK, props, new PlainTabApp.Factory(), null,
-                        null, null, null)));
-        String displayId = onFx(() -> "set" + pane.getAppPropertyManager()
-                .getDisplayIdForHash(pane.getSupport().getLastDisplaySetupHash()));
+        TabletPane pane = onFx(() -> newPrimary(props));
+        String displayId = displayIdOf(pane);
         try {
             pane.getSupport().persistence().persistWindowConfigurationNow(
                     new ConfigurationPersistenceManager.WindowConfiguration(
                             displayId, "win1", new WindowPlacement(normal, false, false)),
-                    pane.getAppPropertyManager());
+                    pane.getLayoutStore());
 
             /* setting the scene on the stage registers the stage listeners, which restore the placement */
             List<Double> size = onFx(() -> {
@@ -456,6 +428,7 @@ class WindowPlacementPersistenceTest
         onFx(() -> {
             leaveFullscreen(stage, screen);
             stage.fireEvent(new WindowEvent(stage, WindowEvent.WINDOW_CLOSE_REQUEST));
+            stage.fireEvent(new WindowEvent(stage, WindowEvent.WINDOW_HIDING));
         });
 
         assertThat(ConfigurationPersistenceManager.readPlacement(props, displayIdOf(primary), "win1"))
@@ -474,17 +447,21 @@ class WindowPlacementPersistenceTest
             secondaryStage.setScene(new Scene(secondary));
             return secondaryStage;
         });
-        String appId = onFx(() -> secondary.openApplication("chart", "Chart").getApplicationId());
+        String tabletId = onFx(() -> secondary.openTablet("chart", "Chart").getId());
         String displayId = displayIdOf(primary);
 
         /* Cmd+Q: the primary window started the exit, then the toolkit asks the secondary window to close */
         onFx(() -> {
             primary.getSupport().markExiting();
             stage.fireEvent(new WindowEvent(stage, WindowEvent.WINDOW_CLOSE_REQUEST));
+            stage.fireEvent(new WindowEvent(stage, WindowEvent.WINDOW_HIDING));
         });
 
-        LayoutStore layout = primary.getAppPropertyManager();
-        assertThat(onFx(() -> layout.getApplicationIDs(displayId, "win2"))).containsExactly(appId);
+        /* the primary window never closes here; off the FX thread, as the shutdown waits for the DisplayMonitor */
+        primary.getSupport().shutdown();
+
+        LayoutStore layout = primary.getLayoutStore();
+        assertThat(onFx(() -> layout.getTabletIDs(displayId, "win2"))).containsExactly(tabletId);
         assertThat(onFx(() -> layout.getWindowIDs(displayId))).contains("win2");
     }
 

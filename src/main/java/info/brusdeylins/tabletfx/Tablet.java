@@ -9,134 +9,120 @@ import javafx.scene.Node;
 import javafx.scene.control.Tab;
 
 /**
- * The Tablet interface defines the methods for an application that can
- * be displayed in a tab of the TabletPane. It is used to create and manage the user interface
- * of the application.
+ * A small application that lives in a tab of a {@link TabletPane}, with a lifecycle and a configuration of its own.
+ * Every tablet extends {@link AbstractTablet}, which wires it to the tab bar.
  *
  * @author Matthias Brusdeylins
  */
-public interface Tablet extends TabletConfig
+public sealed interface Tablet extends TabletConfig permits AbstractTablet
 {
 
     /**
-     * Creates the user interface for the application.
+     * Creates the user interface for the tablet.
      *
-     * @param tab the Tab where the application will be displayed. Add the UI components to the
-     *                content of this tab. The tab is already added to the TabletPane.
+     * @param tab the Tab where the tablet will be displayed. Add the UI components to the
+     *                content of this tab. The tab joins the TabletPane after {@link #onInit()}: until then,
+     *                {@code tab.getTabPane()} is null.
      */
     void createUI(Tab tab);
 
 
     /**
-     * Returns the Tab where the application is displayed.
+     * Returns the Tab where the tablet is displayed.
      *
-     * @return the Tab where the application is displayed
+     * @return the Tab where the tablet is displayed
      */
     Tab getTab();
 
 
     /**
-     * Returns the title of the application in the tab bar.
+     * Returns the title of the tablet in the tab bar.
      *
-     * @return the title of the application
+     * @return the title of the tablet
      */
-    String getApplicationTitle();
+    String getTitle();
 
 
     /**
-     * Sets the title of the application in the tab bar.
+     * Sets the title of the tablet in the tab bar.
      *
-     * @param title the title of the application to set
+     * @param title the title of the tablet to set
      */
-    void setApplicationTitle(String title);
+    void setTitle(String title);
 
 
     /**
-     * Returns the icon for the application in the tab bar.
+     * Returns the icon for the tablet in the tab bar.
      *
-     * @return the icon for the application
+     * @return the icon for the tablet
      */
     Node getIcon();
 
 
     /**
-     * Sets the icon for the application in the tab bar.
+     * Sets the icon for the tablet in the tab bar.
      *
-     * @param icon the icon for the application to set
+     * @param icon the icon for the tablet to set
      */
     void setIcon(Node icon);
 
 
     /**
-     * Returns the application type.
+     * Returns the tablet type.
      *
-     * @return the application type
+     * @return the tablet type
      */
-    String getApplicationType();
+    String getType();
 
 
     /**
-     * Returns the application instance ID.
+     * Returns the tablet instance ID.
      *
-     * @return the application instance ID
+     * @return the tablet instance ID
      */
-    String getApplicationId();
+    String getId();
 
 
     /**
-     * Sets the display and window ID for the application. This method is called internally, so the
-     * user should not call this method directly.
+     * Returns the ID of the display setup the tablet is in, e.g. "set1".
      *
-     * @param displayId the display ID to set, this is used to identify the display where the
-     *                      application is running.
-     * @param windowId  the window ID to set, this is used to identify the window where the
-     *                      application is running.
-     */
-    void setDisplayAndWindowId(String displayId, String windowId);
-
-
-    /**
-     * Returns the display ID where the application is running.
-     *
-     * @return the display ID where the application is running
+     * @return the display setup ID
      */
     String getDisplayId();
 
 
     /**
-     * Returns the window ID where the application is running.
+     * Returns the ID of the window the tablet is in, e.g. "win1".
      *
-     * @return the window ID where the application is running
+     * @return the window ID
      */
     String getWindowId();
 
 
     /**
-     * Deinitializes the application. This method is called when the application is closed. It
-     * should be used to clean up resources and save the application state. This method is called
-     * internally by the TabletPane when the application is removed from the tab pane.
+     * Called once after {@link #createUI(Tab)}, to start the tablet. Does nothing by default.
      */
-    void deinit(boolean appGettingDestroyed);
+    default void onInit()
+    {
+    }
 
 
     /**
-     * Eventhandler Initializes the application. This method is called when the application is
-     * created. It should be used to initialize the application state and properties.
+     * Called once when the tablet is closed, to clean up its resources and save its state. A tab the user closed
+     * has left its tab pane by then. Does nothing by default.
+     *
+     * @param closedForGood whether the tab is closed for good; false when it is back on the next start
      */
-    void onInit();
+    default void onDeinit(boolean closedForGood)
+    {
+    }
 
 
     /**
-     * Eventhandler Deinitializes the application. This method is called when the application is
-     * closed. It should be used to clean up resources and save the application state.
+     * Called when a display was connected or disconnected, and once at the start: the {@link Scope#DISPLAY} properties
+     * are those of the current display setup now. Does nothing by default.
      */
-    void onDeinit(boolean appGettingDestroyed);
-
-
-    /**
-     * Called when the display changes. This method is called when the display is changed, e.g. when
-     * a new display is connected or an existing display is disconnected. The Scope.DISPLAY
-     * properties delivers now the properties for the new display setup.
-     */
-    void onDisplayChange();
+    default void onDisplayChange()
+    {
+    }
 }

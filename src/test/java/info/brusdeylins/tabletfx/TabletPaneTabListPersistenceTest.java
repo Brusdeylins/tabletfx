@@ -69,7 +69,7 @@ class TabletPaneTabListPersistenceTest
             FileConfigStore store = new FileConfigStore(workDir, null);
             store.load();
             TabletPane pane = new TabletPane(new TabletEnvironment("test", Color.BLACK, store,
-                    new PlainTabApp.Factory(), null, null, null, null));
+                    new PlainTablet.Factory(), null, null, null, null));
             primaries.add(pane);
             stages.add(stageOf(pane));
             return pane;
@@ -112,10 +112,10 @@ class TabletPaneTabListPersistenceTest
     }
 
 
-    /** Persists one window (win1) of the given display setup listing app1 (chart) — or no application. */
+    /** Persists one window (win1) of the given display setup listing app1 (chart) — or no tablet. */
     private static void persistLayout(TabletPane pane, String displayId, boolean withChart)
     {
-        ConfigStore store = pane.getAppPropertyManager().getPropertyManager();
+        ConfigStore store = pane.getLayoutStore().getConfigStore();
         store.setStringProperty("tab", "set-ids", displayId);
         store.setStringProperty("tab." + displayId, "win-ids", "win1");
         if (withChart) {
@@ -129,7 +129,7 @@ class TabletPaneTabListPersistenceTest
     }
 
 
-    /* the titles of the application tabs of a window — a shown window carries the plus tab, too */
+    /* the titles of the tablet tabs of a window — a shown window carries the plus tab, too */
     private static List<String> titles(TabletPane pane)
     {
         return onFx(() -> pane.getTabs().stream()
@@ -153,7 +153,7 @@ class TabletPaneTabListPersistenceTest
     void aTabOpenedInTheMainWindowOfAnEmptyStoreIsRestoredAtTheNextStart()
     {
         TabletPane first = start();
-        onFx(() -> first.openApplication("help", "Hello"));
+        onFx(() -> first.openTablet("help", "Hello"));
         stop(first);
 
         assertThat(titles(restart())).containsExactly("Hello");
@@ -168,18 +168,18 @@ class TabletPaneTabListPersistenceTest
         onFx(() -> {
             String displayId = RestoreFixture.displayId(first);
             persistLayout(first, displayId, true);
-            ConfigStore store = first.getAppPropertyManager().getPropertyManager();
+            ConfigStore store = first.getLayoutStore().getConfigStore();
             store.setStringProperty("tab", "set-ids", displayId + ",set9");
             store.setStringProperty("tab.set9", "win-ids", "win1");
             store.setStringProperty("tab.set9.win1", "app-ids", "app1");
             store.save();
-            first.openApplication("help", "Help");
+            first.openTablet("help", "Help");
         });
         stop(first);
 
         TabletPane second = restart();
         assertThat(titles(second)).containsExactly("Chart ES", "Help");
-        assertThat(second.getAppPropertyManager().getPropertyManager().getStringProperty("tab.set9.win1", "app-ids",
+        assertThat(second.getLayoutStore().getConfigStore().getStringProperty("tab.set9.win1", "app-ids",
                 null)).as("the other setup unchanged").isEqualTo("app1");
     }
 
@@ -191,14 +191,14 @@ class TabletPaneTabListPersistenceTest
         TabletPane first = start();
         onFx(() -> {
             persistLayout(first, "set9", true);
-            first.openApplication("help", "Help");
+            first.openTablet("help", "Help");
         });
         stop(first);
 
         TabletPane second = restart();
         assertThat(titles(second)).as("the new tab, then the tab only the other setup lists")
                 .containsExactly("Help", "Chart ES");
-        ConfigStore store = second.getAppPropertyManager().getPropertyManager();
+        ConfigStore store = second.getLayoutStore().getConfigStore();
         assertThat(store.getStringProperty("tab", "set-ids", null)).contains("set9");
         assertThat(store.getStringProperty("tab.set9", "win-ids", null)).isEqualTo("win1");
         assertThat(store.getStringProperty("tab.set9.win1", "app-ids", null)).as("the other setup unchanged")
@@ -213,7 +213,7 @@ class TabletPaneTabListPersistenceTest
         onFx(() -> {
             TabletPane secondary = first.newSecondaryPane("win2");
             stages.add(stageOf(secondary));
-            secondary.openApplication("help", "Help");
+            secondary.openTablet("help", "Help");
         });
         stop(first);
 
@@ -229,9 +229,9 @@ class TabletPaneTabListPersistenceTest
         TabletPane first = start();
         onFx(() -> {
             persistLayout(first, RestoreFixture.displayId(first), false);
-            first.openApplication("chart", "A");
-            first.openApplication("help", "B");
-            first.openApplication("chart", "C");
+            first.openTablet("chart", "A");
+            first.openTablet("help", "B");
+            first.openTablet("chart", "C");
             FXCollections.sort(first.getTabs(), Comparator.comparing(Tab::getText).reversed());
         });
         stop(first);
@@ -250,7 +250,7 @@ class TabletPaneTabListPersistenceTest
         TabletPane second = start();
         onFx(() -> {
             stages.getLast().show();
-            second.openApplication("help", "Help");
+            second.openTablet("help", "Help");
         });
         drainFx();
 
@@ -273,7 +273,7 @@ class TabletPaneTabListPersistenceTest
         TabletPane second = start();
         onFx(() -> {
             stages.getLast().show();
-            second.openApplication("help", "Help");
+            second.openTablet("help", "Help");
         });
         drainFx();
         List<String> shown = titles(second);
@@ -291,9 +291,9 @@ class TabletPaneTabListPersistenceTest
         TabletPane first = start();
         onFx(() -> {
             persistLayout(first, RestoreFixture.displayId(first), false);
-            first.openApplication("chart", "A");
-            first.openApplication("help", "B");
-            first.openApplication("chart", "C");
+            first.openTablet("chart", "A");
+            first.openTablet("help", "B");
+            first.openTablet("chart", "C");
             Tab tabA = first.getTabs().getFirst();
             first.getTabs().remove(tabA);
             first.getTabs().add(tabA);
@@ -311,9 +311,9 @@ class TabletPaneTabListPersistenceTest
         TabletPane first = start();
         onFx(() -> {
             persistLayout(first, RestoreFixture.displayId(first), false);
-            first.openApplication("chart", "A");
-            first.openApplication("help", "B");
-            first.openApplication("chart", "C");
+            first.openTablet("chart", "A");
+            first.openTablet("help", "B");
+            first.openTablet("chart", "C");
             first.getSupport().freezeConfiguration();
             FXCollections.sort(first.getTabs(), Comparator.comparing(Tab::getText).reversed());
         });

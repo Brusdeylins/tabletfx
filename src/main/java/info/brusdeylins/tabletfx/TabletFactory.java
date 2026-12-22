@@ -8,8 +8,7 @@ package info.brusdeylins.tabletfx;
 import javafx.scene.Node;
 
 /**
- * The Interface for the Tab Application factory. So the user can add custom tabs to the
- * application. Copyright (c) 2023-2025 Matthias Brusdeylins
+ * Creates the tablets and their icons by type. {@link TabletRegistry} is the ready-made one.
  *
  * @author Matthias Brusdeylins
  */
@@ -17,59 +16,56 @@ public interface TabletFactory
 {
 
     /**
-     * This method is called to create an instance of the application.
+     * Creates a fresh tablet.
      *
      * <p>
-     * The tab bar hosts only a subclass of {@link AbstractTablet}: its tab-bar wiring
-     * ({@code init}, {@code getTabPane}) lives there alone. The tab bar
-     * skips any other instance, as it skips a {@code null} one.
+     * The tab bar opens no tab for a {@code null} one.
      *
-     * @param applicationType the type of the application to create an instance for
-     * @return the created application instance — a {@link AbstractTablet} for the tab
-     *         bar to host it — or {@code null} for none
+     * @param type the type of the tablet
+     * @return the tablet, or {@code null} for none
      */
-    Tablet createApplicationInstance(String applicationType);
+    Tablet createTablet(String type);
 
 
     /**
-     * This method is called to create the icon for the application.
+     * Creates an icon for the tablet's tab or its entry in the plus tab's menu.
      *
-     * @param applicationType the type of the application to create an icon for
-     * @return the created icon node, or {@code null} for none — the tab and the +-menu entry then
+     * @param type the type of the tablet
+     * @return the icon, or {@code null} for none — the tab and the +-menu entry then
      *         show no graphic, as for a type this factory does not know
      */
-    Node createApplicationIcon(String applicationType);
+    Node createIcon(String type);
 
 
     /**
-     * Returns {@code true} if a fresh instance of the given application type
+     * Returns {@code true} if a fresh instance of the given tablet type
      * can currently be created. Used by the +-menu to grey out items whose
      * required host resources are exhausted.
      *
      * <p>
      * Default implementation is permissive (always {@code true}); concrete
-     * factories override only for resource-bounded app types.
+     * factories override only for resource-bounded tablet types.
      *
-     * @since 0.5.4
+     * @since 0.1.0
      */
-    default boolean isAvailable(String applicationType)
+    default boolean isAvailable(String type)
     {
         return true;
     }
 
 
     /**
-     * Returns {@code true} if the given application type is known to this factory — i.e.
-     * {@link #createApplicationInstance(String)} would not reject it. Used by the startup
-     * configuration GC to purge persisted applications whose type no longer exists.
+     * Returns {@code true} if the given tablet type is known to this factory — i.e.
+     * {@link #createTablet(String)} would not reject it. A persisted tablet of
+     * another type is not restored, but keeps its configuration until its type is registered again.
      *
      * <p>
-     * Default implementation is permissive (always {@code true}) so custom factories
-     * without a type registry keep all persisted entries.
+     * Default implementation is permissive (always {@code true}) for custom factories
+     * without a type registry.
      *
-     * @since 0.5.5
+     * @since 0.1.0
      */
-    default boolean isRegistered(String applicationType)
+    default boolean isRegistered(String type)
     {
         return true;
     }

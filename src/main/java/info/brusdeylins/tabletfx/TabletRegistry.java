@@ -93,9 +93,9 @@ public final class TabletRegistry implements TabletFactory
 
     /** {@inheritDoc} */
     @Override
-    public Tablet createApplicationInstance(String applicationType)
+    public Tablet createTablet(String type)
     {
-        Entry entry = entry(applicationType);
+        Entry entry = entry(type);
         return entry != null ? entry.constructor().get() : null;
     }
 
@@ -106,35 +106,35 @@ public final class TabletRegistry implements TabletFactory
      * @return the icon of the registered type, {@code null} for a type without icon or an unknown type
      */
     @Override
-    public Node createApplicationIcon(String applicationType)
+    public Node createIcon(String type)
     {
-        Entry entry = entry(applicationType);
+        Entry entry = entry(type);
         return entry != null ? entry.icon().get() : null;
     }
 
 
     /** {@inheritDoc} */
     @Override
-    public boolean isAvailable(String applicationType)
+    public boolean isAvailable(String type)
     {
-        Entry entry = entry(applicationType);
+        Entry entry = entry(type);
         return entry != null && entry.available().getAsBoolean();
     }
 
 
     /** {@inheritDoc} */
     @Override
-    public boolean isRegistered(String applicationType)
+    public boolean isRegistered(String type)
     {
-        return entry(applicationType) != null;
+        return entry(type) != null;
     }
 
 
     /* the entry of a type, null for an unknown one; the caller runs its suppliers outside the lock */
-    private Entry entry(String applicationType)
+    private Entry entry(String type)
     {
         synchronized (entries) {
-            return entries.get(applicationType);
+            return entries.get(type);
         }
     }
 }

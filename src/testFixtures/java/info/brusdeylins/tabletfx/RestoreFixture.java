@@ -55,7 +55,7 @@ public final class RestoreFixture
      */
     public static String displayId(TabletPane pane)
     {
-        return "set" + pane.getAppPropertyManager().getDisplayIdForHash(pane.getSupport().getLastDisplaySetupHash());
+        return "set" + pane.getLayoutStore().getDisplayIdForHash(pane.getSupport().getLastDisplaySetupHash());
     }
 
 
@@ -69,7 +69,7 @@ public final class RestoreFixture
      */
     public static BooleanSupplier restore(TabletPane pane, TabletFactory factory, Executor pulse)
     {
-        LayoutRestorer.RestoreRun run = LayoutRestorer.restoreWindowsAndApplications(pane, factory, pulse);
+        LayoutRestorer.RestoreRun run = LayoutRestorer.restoreWindowsAndTablets(pane, factory, pulse);
         return run != null ? run::isFinished : null;
     }
 }

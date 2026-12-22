@@ -13,16 +13,16 @@ import org.junit.jupiter.api.Test;
  * Prefix-boundary safety of {@link LayoutStore}: removing or moving an
  * entry with a single-digit ID ({@code app1}, {@code set1}, {@code win1}) must never touch its
  * double-digit sibling ({@code app10}, {@code set10}, {@code win10}). The persisted key space is
- * {@code section + "." + key}, so a boundary-less {@code startsWith} would over-match; the fix
- * appends a trailing {@code "."} separator to every remove/rename prefix.
+ * {@code section + "." + key}, so a boundary-less {@code startsWith} would over-match; every
+ * remove/rename prefix therefore ends with the {@code "."} separator.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class LayoutStoreBoundaryTest
 {
 
-    /** Global app remove ({@code :381}): removing {@code app1} keeps {@code app10}'s global props. */
+    /** Global tablet remove: removing {@code app1} keeps {@code app10}'s global props. */
     @Test
     void globalAppRemoveKeepsDoubleDigitSibling()
     {
@@ -32,7 +32,7 @@ class LayoutStoreBoundaryTest
         props.setStringProperty("tab.app10", "title", "A10");
 
         LayoutStore manager = new LayoutStore(props);
-        manager.removeApplicationID("app1");
+        manager.removeTabletID("app1");
 
         assertEquals("A10", props.getStringProperty("tab.app10", "title", "GONE"));
         assertEquals("GONE", props.getStringProperty("tab.app1", "title", "GONE"));
@@ -40,7 +40,7 @@ class LayoutStoreBoundaryTest
     }
 
 
-    /** Display-setup remove ({@code :525}): removing {@code set1} keeps {@code set10}'s tree. */
+    /** Display-setup remove: removing {@code set1} keeps {@code set10}'s tree. */
     @Test
     void displaySetupRemoveKeepsDoubleDigitSibling()
     {
@@ -61,7 +61,7 @@ class LayoutStoreBoundaryTest
 
 
     /**
-     * Window remove ({@code :690}): removing {@code win2} keeps {@code win20}'s props. {@code win1}
+     * Window remove: removing {@code win2} keeps {@code win20}'s props. {@code win1}
      * is the guarded main window and cannot be removed, so the boundary collision is {@code win2}
      * vs {@code win20}.
      */
@@ -85,12 +85,12 @@ class LayoutStoreBoundaryTest
 
 
     /**
-     * Move rename ({@code :1017}) plus the private window-app remove ({@code :971}): moving
+     * Move rename plus the private window-app remove: moving
      * {@code app1} from {@code win1} to {@code win2} must leave {@code app10}'s {@code win1}
      * local props untouched, while {@code app1}'s own props travel to {@code win2}.
      */
     @Test
-    void moveApplicationKeepsDoubleDigitSiblingLocalProps()
+    void moveTabletKeepsDoubleDigitSiblingLocalProps()
     {
         InMemoryConfigStore props = new InMemoryConfigStore();
         props.setStringProperty("tab", "app-ids", "app1,app10");
@@ -101,7 +101,7 @@ class LayoutStoreBoundaryTest
         props.setStringProperty("tab.set1.win1.app10", "color", "blue");
 
         LayoutStore manager = new LayoutStore(props);
-        manager.moveApplicationID("set1", "win1", "win2", "app1");
+        manager.moveTabletID("set1", "win1", "win2", "app1");
 
         assertEquals("blue", props.getStringProperty("tab.set1.win1.app10", "color", "GONE"));
         assertEquals("red", props.getStringProperty("tab.set1.win2.app1", "color", "GONE"));

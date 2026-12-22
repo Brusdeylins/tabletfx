@@ -50,7 +50,7 @@ class TabletPaneTextsTest
 
     private TabletPane newPrimary(String windowTitle)
     {
-        TabletFactory factory = new PlainTabApp.Factory();
+        TabletFactory factory = new PlainTablet.Factory();
         TabletEnvironment environment = new TabletEnvironment(
                 windowTitle, Color.BLACK, new InMemoryConfigStore(), factory, null, null, null, null);
         TabletPane pane = new TabletPane(environment);
@@ -75,21 +75,13 @@ class TabletPaneTextsTest
 
 
     @Test
-    void aHostWithoutWindowTitleGetsTheEnglishDefaultTitle()
+    void theWindowTitleIsTheHostsOrElseTheEnglishDefault()
     {
         onFx(() -> {
-            TabletPane pane = newPrimary(null);
-
+            assertThat(newPrimary("Host title").getWindowTitle()).isEqualTo("Host title");
             assertThat(english("window.title")).isNotBlank();
-            assertThat(pane.getWindowTitle()).isEqualTo(english("window.title"));
+            assertThat(newPrimary(null).getWindowTitle()).isEqualTo(english("window.title"));
         });
-    }
-
-
-    @Test
-    void theHostsWindowTitleWinsOverTheDefault()
-    {
-        onFx(() -> assertThat(newPrimary("Host title").getWindowTitle()).isEqualTo("Host title"));
     }
 
 
@@ -105,8 +97,9 @@ class TabletPaneTextsTest
     }
 
 
+    /** Switched in any window, for the windows open and the ones opened later. */
     @Test
-    void switchingTheLanguageOfThePrimaryWindowReachesItsSecondaryWindows()
+    void theLanguageIsTheOneOfTheWholeGroup()
     {
         onFx(() -> {
             TabletPane primary = newPrimary(null);
@@ -117,32 +110,12 @@ class TabletPaneTextsTest
             assertThat(emptyPlusMenuText(primary)).isEqualTo("nicht definiert");
             assertThat(emptyPlusMenuText(secondary)).isEqualTo("nicht definiert");
             assertThat(secondary.getWindowTitle()).isEqualTo("TabletFX Fenster");
-        });
-    }
+            assertThat(emptyPlusMenuText(primary.newSecondaryPane("win3"))).as("opened later")
+                    .isEqualTo("nicht definiert");
 
+            secondary.setLocale(Locale.ENGLISH);
 
-    @Test
-    void switchingTheLanguageOfASecondaryWindowReachesThePrimaryWindow()
-    {
-        onFx(() -> {
-            TabletPane primary = newPrimary(null);
-            TabletPane secondary = primary.newSecondaryPane("win2");
-
-            secondary.setLocale(Locale.GERMAN);
-
-            assertThat(emptyPlusMenuText(primary)).isEqualTo("nicht definiert");
-        });
-    }
-
-
-    @Test
-    void aSecondaryWindowOpenedAfterTheSwitchInheritsTheLanguage()
-    {
-        onFx(() -> {
-            TabletPane primary = newPrimary(null);
-            primary.setLocale(Locale.GERMAN);
-
-            assertThat(emptyPlusMenuText(primary.newSecondaryPane("win2"))).isEqualTo("nicht definiert");
+            assertThat(emptyPlusMenuText(primary)).as("switched in a secondary window").isEqualTo("not defined");
         });
     }
 
@@ -160,5 +133,26 @@ class TabletPaneTextsTest
             assertThat(emptyPlusMenuText(secondary)).isEqualTo("not defined");
             assertThat(secondary.getWindowTitle()).isEqualTo(english("window.title"));
         });
+    }
+
+
+    /** Java itself falls back to the language of the system, whose translation exists here. */
+    @Test
+    void aLanguageWithoutTranslationShowsEnglishOnAGermanSystem()
+    {
+        Locale system = Locale.getDefault();
+        try {
+            Locale.setDefault(Locale.GERMAN);
+            onFx(() -> {
+                TabletPane pane = newPrimary(null);
+                assertThat(emptyPlusMenuText(pane)).isEqualTo("not defined");
+                pane.setLocale(Locale.FRENCH);
+                assertThat(emptyPlusMenuText(pane)).isEqualTo("not defined");
+                pane.setLocale(Locale.GERMANY);
+                assertThat(emptyPlusMenuText(pane)).isEqualTo("nicht definiert");
+            });
+        } finally {
+            Locale.setDefault(system);
+        }
     }
 }

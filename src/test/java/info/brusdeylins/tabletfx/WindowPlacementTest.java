@@ -18,7 +18,7 @@ import org.junit.jupiter.api.Test;
  * its normal bounds.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class WindowPlacementTest
 {
@@ -91,30 +91,23 @@ class WindowPlacementTest
     }
 
 
+    /**
+     * In both directions: a window 8 px short still fills its screen, one 9 px short does not — a
+     * zoomed window dragged up at its bottom edge (JDK-8089765) keeps its full width.
+     */
     @Test
     void theToleranceIsEightLogicalPixels()
     {
-        WindowPlacement within = WindowPlacement
-                .of(LEFT_NORMAL, new Rectangle2D(0, 25, 5112, 1360), true, false, false, SCREEN);
-        WindowPlacement beyond = WindowPlacement
-                .of(LEFT_NORMAL, new Rectangle2D(0, 25, 5111, 1368), true, false, false, SCREEN);
-
-        assertThat(within.maximized()).isTrue();
-        assertThat(beyond.maximized()).isFalse();
+        assertThat(maximizedAt(5112, 1360)).isTrue();
+        assertThat(maximizedAt(5111, 1368)).as("too narrow").isFalse();
+        assertThat(maximizedAt(5120, 1359)).as("too low").isFalse();
     }
 
 
-    /* A zoomed window dragged up at its bottom edge (JDK-8089765) keeps its full width. */
-    @Test
-    void theHeightToleranceIsEightLogicalPixelsToo()
+    private static boolean maximizedAt(double width, double height)
     {
-        WindowPlacement within = WindowPlacement
-                .of(LEFT_NORMAL, new Rectangle2D(0, 25, 5120, 1360), true, false, false, SCREEN);
-        WindowPlacement beyond = WindowPlacement
-                .of(LEFT_NORMAL, new Rectangle2D(0, 25, 5120, 1359), true, false, false, SCREEN);
-
-        assertThat(within.maximized()).isTrue();
-        assertThat(beyond.maximized()).isFalse();
+        return WindowPlacement.of(LEFT_NORMAL, new Rectangle2D(0, 25, width, height), true, false, false, SCREEN)
+                .maximized();
     }
 
 

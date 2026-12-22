@@ -5,10 +5,11 @@
  */
 package info.brusdeylins.tabletfx;
 
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Contract-emulating in-memory property store for the tab-bar tests: throwing getters on absence,
@@ -18,7 +19,7 @@ import java.util.TreeMap;
  * synchronized, as the {@link ConfigStore} contract requires of a store.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 public final class InMemoryConfigStore implements ConfigStore
 {
@@ -26,16 +27,29 @@ public final class InMemoryConfigStore implements ConfigStore
     private final Map<String, String> store = new TreeMap<>();
 
     /** Every {@code begin} / {@code save} / {@code end} call, in order — the batch contract is checked on it. */
-    public final List<String> batchEvents = new ArrayList<>();
+    public final List<String> batchEvents = new CopyOnWriteArrayList<>();
 
-    /* The batch owner and its nesting depth — the begin/end pairing is checked as FileConfigStore does. */
-    private Thread batchOwner;
-    private int batchDepth;
+    /* The nesting depth of each thread's batch — the begin/end pairing is checked as FileConfigStore does. */
+    private final Map<Thread, Integer> batchDepths = new HashMap<>();
 
 
+    /* As FileConfigStore: trimmed, null when either is null or blank */
     private static String full(String section, String key)
     {
-        return section + "." + key;
+        return blank(section) || blank(key) ? null : section.trim() + "." + key.trim();
+    }
+
+
+    private static boolean blank(String text)
+    {
+        return text == null || text.isBlank();
+    }
+
+
+    private String lookup(String section, String key)
+    {
+        String full = full(section, key);
+        return full == null ? null : store.get(full);
     }
 
 
@@ -55,10 +69,7 @@ public final class InMemoryConfigStore implements ConfigStore
     @Override
     public synchronized void beginBatch()
     {
-        if (batchOwner != null && batchOwner != Thread.currentThread())
-            throw new IllegalStateException("property save batch is held by " + batchOwner.getName());
-        batchOwner = Thread.currentThread();
-        batchDepth++;
+        batchDepths.merge(Thread.currentThread(), 1, Integer::sum);
         batchEvents.add("begin");
     }
 
@@ -66,16 +77,16 @@ public final class InMemoryConfigStore implements ConfigStore
     @Override
     public synchronized void endBatch()
     {
-        if (batchOwner != Thread.currentThread())
+        if (!batchDepths.containsKey(Thread.currentThread()))
             throw new IllegalStateException("endBatch() without beginBatch() on this thread");
-        if (--batchDepth == 0)
-            batchOwner = null;
+        batchDepths.computeIfPresent(Thread.currentThread(), (thread, depth) -> depth > 1 ? depth - 1 : null);
         batchEvents.add("end");
     }
 
 
+    /** The values in key order, readable for a test. */
     @Override
-    public synchronized String toJsonString()
+    public synchronized String toString()
     {
         return store.toString();
     }
@@ -84,7 +95,7 @@ public final class InMemoryConfigStore implements ConfigStore
     @Override
     public synchronized String getStringProperty(String section, String key) throws ConfigNotFoundException
     {
-        String value = store.get(full(section, key));
+        String value = lookup(section, key);
         if (value == null)
             throw new ConfigNotFoundException(full(section, key));
         return value;
@@ -94,85 +105,50 @@ public final class InMemoryConfigStore implements ConfigStore
     @Override
     public synchronized String getStringProperty(String section, String key, String defaultValue)
     {
-        return store.getOrDefault(full(section, key), defaultValue);
+        String value = lookup(section, key);
+        return value == null ? defaultValue : value;
     }
 
 
     @Override
     public synchronized void setStringProperty(String section, String key, String value)
     {
-        store.put(full(section, key), value);
+        String full = full(section, key);
+        if (full != null)
+            store.put(full, value == null ? "" : value.trim());
     }
 
 
     @Override
     public synchronized void removeProperty(String section, String key)
     {
-        store.remove(full(section, key));
+        String full = full(section, key);
+        if (full != null)
+            store.remove(full);
     }
 
 
     @Override
     public synchronized void removePropertiesWithPrefix(String prefix)
     {
-        store.keySet().removeIf((k) -> k.startsWith(prefix));
+        if (!blank(prefix))
+            store.keySet().removeIf((k) -> k.startsWith(prefix.trim()));
     }
 
 
     @Override
     public synchronized void renamePropertiesWithPrefix(String oldPrefix, String newPrefix)
     {
+        if (blank(oldPrefix) || blank(newPrefix))
+            return;
+        String from = oldPrefix.trim();
         Map<String, String> renamed = new TreeMap<>();
         store.entrySet().removeIf((e) -> {
-            if (!e.getKey().startsWith(oldPrefix))
+            if (!e.getKey().startsWith(from))
                 return false;
-            renamed.put(newPrefix + e.getKey().substring(oldPrefix.length()), e.getValue());
+            renamed.put(newPrefix.trim() + e.getKey().substring(from.length()), e.getValue());
             return true;
         });
         store.putAll(renamed);
-    }
-
-
-    @Override
-    public synchronized int getIntProperty(String section, String key) throws ConfigNotFoundException
-    {
-        return Integer.parseInt(getStringProperty(section, key));
-    }
-
-
-    @Override
-    public synchronized int getIntProperty(String section, String key, int defaultValue)
-    {
-        String value = store.get(full(section, key));
-        return value == null ? defaultValue : Integer.parseInt(value);
-    }
-
-
-    @Override
-    public synchronized void setIntProperty(String section, String key, int value)
-    {
-        store.put(full(section, key), Integer.toString(value));
-    }
-
-
-    @Override
-    public synchronized boolean getBooleanProperty(String section, String key) throws ConfigNotFoundException
-    {
-        return Boolean.parseBoolean(getStringProperty(section, key));
-    }
-
-
-    @Override
-    public synchronized boolean getBooleanProperty(String section, String key, boolean defaultValue)
-    {
-        String value = store.get(full(section, key));
-        return value == null ? defaultValue : Boolean.parseBoolean(value);
-    }
-
-
-    @Override
-    public synchronized void setBooleanProperty(String section, String key, boolean value)
-    {
-        store.put(full(section, key), Boolean.toString(value));
     }
 }

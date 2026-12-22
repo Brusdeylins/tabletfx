@@ -20,20 +20,20 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The primary window restores its group behind its first show, never against the hidden stage: the
- * show runs CSS and layout over the whole scene graph at once, so an application restored before it would load that
- * single pass. The startup observer counts the applications already in place at the show.
+ * show runs CSS and layout over the whole scene graph at once, so a tablet restored before it would load that
+ * single pass. The startup observer counts the tablets already in place at the show.
  *
  * @author Matthias Brusdeylins
- * @since 0.5.5
+ * @since 0.1.0
  */
 class TabletPaneRestoreAfterShowTest
 {
-    /* FX event-queue rounds that let a queued restore start and step through one application */
+    /* FX event-queue rounds that let a queued restore start and step through one tablet */
     private static final int ROUNDS = 10;
 
     private final InMemoryConfigStore props = new InMemoryConfigStore();
 
-    /* the host's startup trace: the applications in place at the show */
+    /* the host's startup trace: the tablets in place at the show */
     private final AtomicLong atShow = new AtomicLong();
     private final StartupObserver observer = new StartupObserver() {
         @Override
@@ -64,14 +64,13 @@ class TabletPaneRestoreAfterShowTest
     }
 
 
-    /** A primary window whose persisted layout lists one application, on a stage that is not shown yet. */
+    /** A primary window whose persisted layout lists one tablet, on a stage that is not shown yet. */
     private void attachToHiddenStage()
     {
         onFx(() -> {
-            pane = new TabletPane(new TabletEnvironment("test", Color.BLACK, props, new PlainTabApp.Factory(), null,
+            pane = new TabletPane(new TabletEnvironment("test", Color.BLACK, props, new PlainTablet.Factory(), null,
                     observer, null, null));
-            String displayId = "set" + pane.getAppPropertyManager()
-                    .getDisplayIdForHash(pane.getSupport().getLastDisplaySetupHash());
+            String displayId = RestoreFixture.displayId(pane);
             props.setStringProperty("tab", "set-ids", displayId);
             props.setStringProperty("tab." + displayId, "win-ids", "win1");
             props.setStringProperty("tab", "app-ids", "app1");
@@ -84,8 +83,8 @@ class TabletPaneRestoreAfterShowTest
     }
 
 
-    /* the titles of the application tabs — the skin adds its plus tab once the window shows */
-    private List<String> applicationTitles()
+    /* the titles of the tablet tabs — the skin adds its plus tab once the window shows */
+    private List<String> tabletTitles()
     {
         return onFx(() -> pane.getTabs().stream()
                 .filter((tab) -> tab.getUserData() instanceof Tablet)
@@ -108,27 +107,24 @@ class TabletPaneRestoreAfterShowTest
     {
         attachToHiddenStage();
         drainFx();
-        assertThat(applicationTitles()).as("no application before the show").isEmpty();
+        assertThat(tabletTitles()).as("no tablet before the show").isEmpty();
 
-        long atShowBefore = atShow.get();
         onFx(stage::show);
         drainFx();
 
-        assertThat(atShow.get() - atShowBefore)
-                .as("the show met no restored application").isZero();
-        assertThat(applicationTitles()).as("the restore ran behind the show").containsExactly("Chart ES");
+        assertThat(atShow).as("the show met no restored tablet").hasValue(0);
+        assertThat(tabletTitles()).as("the restore ran behind the show").containsExactly("Chart ES");
     }
 
 
     @Test
-    void theTraceCountsTheApplicationsInPlaceAtTheShow()
+    void theTraceCountsTheTabletsInPlaceAtTheShow()
     {
         attachToHiddenStage();
-        onFx(() -> pane.openApplication("help", "Help"));
+        onFx(() -> pane.openTablet("help", "Help"));
 
-        long atShowBefore = atShow.get();
         onFx(stage::show);
 
-        assertThat(atShow.get() - atShowBefore).isEqualTo(1);
+        assertThat(atShow).hasValue(1);
     }
 }
