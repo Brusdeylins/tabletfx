@@ -11,6 +11,8 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import info.brusdeylins.tabletfx.WindowGroupHost.RecordingTablet;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import javafx.beans.property.SimpleDoubleProperty;
 import javafx.event.Event;
 import javafx.scene.Node;
@@ -65,6 +67,22 @@ class TabDragStartTest
     }
 
 
+    /* A window system may size a window long after it was told to: waits until all sizes rest */
+    private static List<Double> sizesAtRest(TabletPane window)
+    {
+        List<Double> sizes = List.of();
+        for (int sample = 0, unchanged = 0; sample < 100; sample++) {
+            List<Double> before = sizes;
+            sizes = onFx(() -> sizes(window));
+            unchanged = sizes.equals(before) ? unchanged + 1 : 0;
+            if (unchanged >= 10)
+                return sizes;
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+        }
+        throw new AssertionError("The window did not come to rest: " + sizes);
+    }
+
+
     private static List<Double> sizes(TabletPane window)
     {
         Scene scene = window.getScene();
@@ -79,11 +97,12 @@ class TabDragStartTest
     {
         onFx(() -> {
             Node header = window.lookup(".tab");
+            assertThat(header).as("tab header").isNotNull();
             catchThrowable(() -> Event.fireEvent(header, new MouseEvent(MouseEvent.DRAG_DETECTED, 5, 5, 5, 5,
                     MouseButton.PRIMARY, 1, false, false, false, false, true, false, false, false, false, false,
                     null)));
         });
-        WindowGroupHost.drainFx();
+        assertThat(window.getSupport().getDraggedTab()).as("the drag began").isNotNull();
     }
 
 
@@ -91,13 +110,12 @@ class TabDragStartTest
     void theContentKeepsItsSizeInAWindowThatShowedBeforeItsScene()
     {
         showInWindowAlreadyShowing(host.pane);
-        List<Double> before = onFx(() -> sizes(host.pane));
+        List<Double> before = sizesAtRest(host.pane);
         assertThat(before).allMatch((size) -> size > 500);
 
         startDrag(host.pane);
 
-        assertThat(host.pane.getSupport().getDraggedTab()).as("the drag began").isNotNull();
-        assertThat(onFx(() -> sizes(host.pane))).isEqualTo(before);
+        assertThat(sizesAtRest(host.pane)).isEqualTo(before);
     }
 
 
@@ -111,12 +129,12 @@ class TabDragStartTest
             root.setMaxSize(1200, 1000);
         });
         showInWindowAlreadyShowing(root);
-        List<Double> before = onFx(() -> sizes(host.pane));
+        List<Double> before = sizesAtRest(host.pane);
         assertThat(before).allMatch((size) -> size > 500);
 
         startDrag(host.pane);
 
-        assertThat(onFx(() -> sizes(host.pane))).isEqualTo(before);
+        assertThat(sizesAtRest(host.pane)).isEqualTo(before);
         assertThat(List.of(root.getMinWidth(), root.getPrefWidth(), root.getMaxWidth()))
                 .containsExactly(1000.0, 1100.0, 1200.0);
         assertThat(List.of(root.getMinHeight(), root.getPrefHeight(), root.getMaxHeight()))
@@ -131,12 +149,12 @@ class TabDragStartTest
         BorderPane root = onFx(() -> new BorderPane(host.pane));
         onFx(() -> root.prefWidthProperty().bind(new SimpleDoubleProperty(300)));
         showInWindowAlreadyShowing(root);
-        List<Double> before = onFx(() -> sizes(host.pane));
+        List<Double> before = sizesAtRest(host.pane);
+        assertThat(before).allMatch((size) -> size > 500);
 
         startDrag(host.pane);
 
-        assertThat(host.pane.getSupport().getDraggedTab()).as("the drag began").isNotNull();
-        assertThat(onFx(() -> sizes(host.pane))).isEqualTo(before);
+        assertThat(sizesAtRest(host.pane)).isEqualTo(before);
     }
 
 
@@ -150,10 +168,11 @@ class TabDragStartTest
             secondary.getScene().getWindow().setHeight(700);
         });
         WindowGroupHost.drainFx();
-        List<Double> before = onFx(() -> sizes(secondary));
+        List<Double> before = sizesAtRest(secondary);
+        assertThat(before).allMatch((size) -> size > 500);
 
         startDrag(secondary);
 
-        assertThat(onFx(() -> sizes(secondary))).isEqualTo(before);
+        assertThat(sizesAtRest(secondary)).isEqualTo(before);
     }
 }
