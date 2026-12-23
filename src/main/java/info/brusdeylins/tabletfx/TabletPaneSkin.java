@@ -9,9 +9,11 @@ package info.brusdeylins.tabletfx;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
 import java.util.List;
+import java.util.stream.Stream;
 import javafx.application.Platform;
 import javafx.beans.InvalidationListener;
 import javafx.beans.WeakInvalidationListener;
+import javafx.beans.property.DoubleProperty;
 import javafx.beans.value.ChangeListener;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
@@ -34,6 +36,7 @@ import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.Pane;
+import javafx.scene.layout.Region;
 import javafx.scene.paint.Color;
 import javafx.scene.robot.Robot;
 import javafx.scene.shape.FillRule;
@@ -432,6 +435,43 @@ class TabletPaneSkin extends TabPaneSkin
 
 
     /**
+     * Takes a picture of a header without resizing the window content: JavaFX first sizes the root of a scene that was
+     * set into a window already showing to its preferred size, within its minimum and maximum. All of them are the
+     * current size meanwhile.
+     *
+     * @param header The header to take the picture of
+     * @return the picture, null if the size of the scene root cannot be held
+     */
+    private static WritableImage snapshotInPlace(Node header)
+    {
+        if (!(header.getScene().getRoot() instanceof Region root))
+            return null;
+
+        List<DoubleProperty> widths = List.of(root.minWidthProperty(), root.prefWidthProperty(),
+                root.maxWidthProperty());
+        List<DoubleProperty> heights = List.of(root.minHeightProperty(), root.prefHeightProperty(),
+                root.maxHeightProperty());
+        if (Stream.concat(widths.stream(), heights.stream()).anyMatch(DoubleProperty::isBound))
+            return null;
+
+        List<Double> hostWidths = widths.stream().map(DoubleProperty::get).toList();
+        List<Double> hostHeights = heights.stream().map(DoubleProperty::get).toList();
+        SnapshotParameters params = new SnapshotParameters();
+        params.setFill(Color.TRANSPARENT);
+        try {
+            widths.forEach((width) -> width.set(root.getWidth()));
+            heights.forEach((height) -> height.set(root.getHeight()));
+            return header.snapshot(params, null);
+        } finally {
+            for (int i = 0; i < widths.size(); i++) {
+                widths.get(i).set(hostWidths.get(i));
+                heights.get(i).set(hostHeights.get(i));
+            }
+        }
+    }
+
+
+    /**
      * Attaches the required Drag-&-Drop-Eventhandlers to a single header. A header without a tab and
      * the one of the plus tab start no drag.
      *
@@ -456,9 +496,7 @@ class TabletPaneSkin extends TabPaneSkin
                     getSupport().setSourceTabPane((TabletPane) this.getSkinnable());
 
                     // Create a snapshot image as Drag View
-                    SnapshotParameters params = new SnapshotParameters();
-                    params.setFill(Color.TRANSPARENT);
-                    WritableImage dragImage = header.snapshot(params, null);
+                    WritableImage dragImage = snapshotInPlace(header);
 
                     // starts the Drag operation
                     Dragboard db = header.startDragAndDrop(TransferMode.MOVE);
@@ -468,7 +506,8 @@ class TabletPaneSkin extends TabPaneSkin
                     }
 
                     // sets the Drag View – we center it
-                    db.setDragView(dragImage, dragImage.getWidth() / 2, dragImage.getHeight() / 2);
+                    if (dragImage != null)
+                        db.setDragView(dragImage, dragImage.getWidth() / 2, dragImage.getHeight() / 2);
 
                     // make the header (tab) transparent
                     setDraggedTabOpacity(0.2);

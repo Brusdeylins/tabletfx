@@ -165,8 +165,8 @@ dependency of the published artifact: the application brings its own JavaFX for 
 
 ```groovy
 dependencies {
-    implementation 'info.brusdeylins:tabletfx:0.9.0'
-    testImplementation testFixtures('info.brusdeylins:tabletfx:0.9.0')   // optional: test helpers
+    implementation 'info.brusdeylins:tabletfx:0.9.1'
+    testImplementation testFixtures('info.brusdeylins:tabletfx:0.9.1')   // optional: test helpers
 }
 ```
 
@@ -174,7 +174,7 @@ dependencies {
 <dependency>
     <groupId>info.brusdeylins</groupId>
     <artifactId>tabletfx</artifactId>
-    <version>0.9.0</version>
+    <version>0.9.1</version>
 </dependency>
 ```
 
